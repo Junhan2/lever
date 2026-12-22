@@ -36,7 +36,7 @@ export function createSession(config, events = {}) {
   const runs = new Map()
   const history = []
   const earlier = new Set() // names earlier runs declared, to explain "x is not defined"
-  const late = [] // what runs changed after their reply
+  const late = new Map() // run id → files the run changed after its reply
   const strays = [] // errors code left behind: thrown by a timer or an event, or a promise nobody awaited
   const imported = new Map() // project files code has imported, with their change time at the first import
 
@@ -305,13 +305,15 @@ export function createSession(config, events = {}) {
    * reply names them. */
   function rememberLate(run) {
     if (run.journal.size === 0) return
-    late.push(`run ${run.id} changed ${listed(changedFiles(run), 10)} after its reply, from code that was not awaited · undo(${run.id}) puts back all its changes`)
+    late.set(run.id, new Set([...(late.get(run.id) ?? []), ...changedFiles(run)]))
     const first = history.findIndex(entry => entry.id === run.id)
-    if (first !== -1) {
-      const [entry] = history.splice(first, 1)
-      run.journal = new Map([...run.journal, ...entry.journal]) // the oldest content of each file counts
-    }
+    const [entry] = first === -1 ? [] : history.splice(first, 1)
     remember(run)
+    if (entry) {
+      const now = history.at(-1)
+      now.journal = new Map([...now.journal, ...entry.journal]) // the oldest content of each file counts
+      now.after = new Map([...entry.after, ...now.after])
+    }
     run.journal = new Map()
   }
 
@@ -361,7 +363,8 @@ export function createSession(config, events = {}) {
       const calls = [...new Set([...run.loose].map(call => call.label))]
       lines.push(`note: ${calls.slice(0, 3).join(', ')} ${calls.length === 1 ? 'was' : 'were'} called without await, so the result was never read (a promise is always truthy). Write: await exists(path)`)
     }
-    for (const text of late.splice(0)) lines.push(`note: ${text}`)
+    for (const [id, names] of late) lines.push(`note: run ${id} changed ${listed([...names], 10)} after its reply, from code that was not awaited · undo(${id}) puts back all its changes`)
+    late.clear()
     for (const text of strays.splice(0)) lines.push(`note: thrown outside the awaited code (by a timer, an event, or a promise without await): ${text}`)
     return lines.join('\n')
   }

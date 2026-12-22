@@ -23,6 +23,13 @@ const HEREDOC = /<<(-?)[ \t]*(['"]?)(\w[\w.-]*)\2(?=[\s;|&<>()])/y
 const CASE = /\bcase\s[\s\S]*\sin\b/ // its patterns end with a ) that closes nothing
 const TEMPLATE_ESCAPES = { n: '\n', r: '\r', t: '\t', '\\': '\\', '`': '`', $: '$' }
 
+/** Whether an odd number of backslashes stands right before `at`. */
+const isEscaped = (text, at) => {
+  let from = at
+  while (from > 0 && text[from - 1] === '\\') from--
+  return (at - from) % 2 === 1
+}
+
 /** The command for a template: its raw parts, with what `insert(index, place)` gives between them: { text, raw }.
  *
  * JavaScript drops the backslash of an escape it does not know (`\.` becomes `.`) and has no value at all for `\1`,
@@ -89,7 +96,7 @@ function fillTemplate(parts, insert) {
     } else if (c === '"' || c === "'") quoted = c === "'" && before.endsWith('$') ? "$'" : c
     else if (c === '(' && top?.by === '(') top.depth++
     else if (c === ')' && top?.by === '(' && top.depth-- === 0) leave()
-    else if (c === '#' && /(^|(^|[^\\])(\\\\)*[\s;(`])$/.test(before)) comment = true
+    else if (c === '#' && (before === '' || (/[\s;(`]/.test(before.at(-1)) && !isEscaped(before, before.length - 1)))) comment = true
     else if (c === '\n' && next.length) heredoc = next.shift()
   }
   /** Adds text the shell reads as it is, whatever stands in it: an escaped character, or a value. */
@@ -145,7 +152,7 @@ function fillTemplate(parts, insert) {
       i++
     }
     if (index < parts.length - 1) {
-      const { text, raw } = insert(index, { quoted, heredoc, comment, line, backtick: outer.some(each => each.by === '`'), nested: outer.length > 0, dollar: /(^|[^\\])(\\\\)*\$$/.test(out), unsure: unsure || escaped || outer.some(each => (each.by === '{' && each.quoted) || isArithmetic(each) || hasCase(each)) })
+      const { text, raw } = insert(index, { quoted, heredoc, comment, line, backtick: outer.some(each => each.by === '`'), nested: outer.length > 0, dollar: out.endsWith('$') && !isEscaped(out, out.length - 1), unsure: unsure || escaped || outer.some(each => (each.by === '{' && each.quoted) || isArithmetic(each) || hasCase(each)) })
       if (raw) {
         // shell syntax, so its quotes count for the values after it
         for (let at = 0; at < text.length; at++) {
