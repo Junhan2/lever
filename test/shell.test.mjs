@@ -121,3 +121,13 @@ test('a guard sees the folder a command runs in, and one that cannot load refuse
   const broken = createShell(makeEnv(dir, { guards: [path.join(dir, 'gone.mjs')] }))
   await assert.rejects(broken`echo x`, /could not load/)
 })
+
+test('an escaped quote is for the shell only where the shell reads it as one', async () => {
+  const $ = createShell(makeEnv(project()))
+  assert.equal(await $`printf '%s' 'log(\"x\")'`.text(), 'log("x")')
+  assert.equal(await $`printf '%s' 'it'\''s'`.text(), "it's")
+  assert.equal(await $`cat <<'EOF' # it's a comment
+don't say \"hi\" \d
+EOF
+printf "%s" "\"q\""`.text(), 'don\'t say "hi" \\d\n"q"')
+})

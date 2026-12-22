@@ -211,6 +211,7 @@ export function createFiles(env) {
   }
 
   async function read(input, options = {}) {
+    if (typeof options === 'string') options = { encoding: options } // as in fs.readFile
     const run = env.run()
     const file = absolute(input, 'read')
     noteUnknown(run, 'read', options, ['from', 'to', 'encoding'], { offset: 'from', limit: 'to', start: 'from', end: 'to' })
@@ -367,21 +368,23 @@ export function createFiles(env) {
       .sort()
   }
 
-  /** Puts back the files the most recent changing run (or run `id`) touched. A file changed again since is skipped
+  /** Puts back the files the most recent changing run (or run `id`) touched; the run that calls it counts, once it has
+   * changed something. A file changed again since is skipped
    * unless { force: true }, so undo never destroys newer work. */
   async function undo(id, { force = false } = {}) {
     const run = env.run()
     const index = id === undefined ? env.history.findLastIndex(entry => !entry.partly) : env.history.findIndex(entry => entry.id === String(id))
-    const target = env.history[index]
+    const own = run.journal.size > 0 && (id === undefined || String(id) === run.id)
+    const target = own ? { id: run.id, journal: run.journal } : env.history[index]
     if (!target) return { restored: [], skipped: [], note: 'nothing to undo' }
     const restored = []
     const skipped = []
     const left = new Map() // skipped files stay in the history, so undo(id, { force: true }) can still put them back
-    for (const [file, before] of target.journal) {
-      const written = target.after.get(file)
+    for (const [file, before] of [...target.journal]) {
+      const written = target.after?.get(file)
       await inTurn(file, async () => {
         const now = await fs.readFile(file).catch(() => null)
-        const unchangedSince = now === null ? written === null : written !== null && fingerprint(now) === written
+        const unchangedSince = own || (now === null ? written === null : written !== null && fingerprint(now) === written)
         if (!unchangedSince && !force) {
           skipped.push(shown(file))
           left.set(file, before)
@@ -394,10 +397,13 @@ export function createFiles(env) {
           await fs.writeFile(file, before)
         }
         restored.push(shown(file))
+        if (own) run.journal.delete(file)
       })
     }
     // without the skipped files the next undo() goes on to the run before this one
-    if (left.size) Object.assign(target, { journal: left, partly: true })
+    if (own) {
+      // its journal is empty now, so the run leaves nothing in the history
+    } else if (left.size) Object.assign(target, { journal: left, partly: true })
     else env.history.splice(env.history.indexOf(target), 1)
     run.step({ kind: 'undo', label: `run ${target.id}`, ok: true, changed: restored.length > 0 })
     return { run: target.id, restored, skipped, ...(left.size ? { note: `skipped files changed since; undo(${target.id}, {force: true}) puts them back anyway` } : {}) }

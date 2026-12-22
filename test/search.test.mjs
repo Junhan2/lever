@@ -103,3 +103,10 @@ test('a search says when it could not look where it was told to', async () => {
   assert.deepEqual(await search.glob('**/.rc'), ['d/.rc'])
   assert.deepEqual((await search.grep(/\<b$/)).map(m => m.line), [1])
 })
+
+test('patterns about line ends work on CRLF files', async () => {
+  const env = makeEnv(project({ 'a.txt': 'foo\r\nbar\r\n' }))
+  const search = createSearch(env)
+  for (const pattern of [/\r$/, /\r/, /foo\r?$/, /foo$/, /o\s+$/]) assert.equal((await search.grep(pattern, 'a.txt'))[0]?.line, 1, String(pattern))
+  assert.deepEqual(env.current.notes, [])
+})

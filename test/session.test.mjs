@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { createRunner } from '../src/runner.mjs'
 import { createSession } from '../src/session.mjs'
 import { project } from './support.mjs'
 
@@ -152,4 +153,24 @@ test('a failed write is not listed as a change, and empty and non-finite values 
   assert.doesNotMatch(reply.text, /changed:/)
   assert.equal((await session.run('2', 'return {}')).text, '{}')
   assert.equal((await session.run('3', 'return { rate: 0 / 0 }')).text, 'rate: NaN')
+})
+
+test('a failed call nobody awaited is reported, and an awaited one names its line', async () => {
+  const runner = createRunner(configFor(project({ 'a.txt': 'x' }))) // the worker is what hears of unhandled errors
+  try {
+    const lost = await runner.run("['a.txt'].forEach(f => edit(f, 'zz', 'y')); 'updated'")
+    assert.match(lost.text, /thrown outside the awaited code.*text not found/)
+    assert.match((await runner.run("const x = 1\nconst y = await read('gone.json')")).text, /at line 2: const y/)
+  } finally {
+    await runner.close()
+  }
+})
+
+test('undo in the run that made the change takes back that change', async () => {
+  const dir = project({ 'a.txt': 'old', 'b.txt': 'old' })
+  const session = createSession(configFor(dir))
+  await session.run('1', "await write('a.txt', 'good')")
+  const reply = await session.run('2', "await write('b.txt', 'bad'); return await undo()")
+  assert.doesNotMatch(reply.text, /changed:/)
+  assert.deepEqual(['a.txt', 'b.txt'].map(f => readFileSync(path.join(dir, f), 'utf8')), ['good', 'old'])
 })

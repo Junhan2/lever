@@ -91,14 +91,17 @@ export function createSession(config, events = {}) {
   const mcp = events.mcp?.(env)
 
   /** A helper whose calls count as work of their run until they end. */
-  const tracked = (name, fn) => (...args) => {
+  const tracked = (name, fn) => async (...args) => {
     const run = als.getStore() ?? outside
     const promise = fn(...args)
     const work = { label: () => `${name} ${short(args[0]?.file ?? args[0]?.path ?? args[0] ?? '', 40)}`.trim(), shell: false, done: promise }
     run.busy.add(work)
-    const end = () => run.busy.delete(work)
-    promise.then(end, end)
-    return promise
+    // awaited here, not chained: the error keeps the line of the call, and one that nobody handles is still reported
+    try {
+      return await promise
+    } finally {
+      run.busy.delete(work)
+    }
   }
 
   /** Code can end while helper calls it did not await still work: forEach(async …), or a Promise.all that one failure
@@ -125,7 +128,7 @@ export function createSession(config, events = {}) {
     const going = [...run.busy].map(each => each.label())
     for (const label of going) waited.delete(label)
     if (waited.size && !failed) run.note([`the code ended before this work did, so the reply waited for it: ${list([...waited])}. forEach does not wait for async functions; use for…of with await, or await Promise.all(list.map(…))`])
-    if (going.length && !run.signal.aborted) run.note([`still running after the reply: ${list(going)}. Its result is lost; await it, or run with {"background": true}`])
+    if (going.length && !run.signal.aborted) run.note([`still running after the reply: ${list(going)}. Its result is not in this reply. That is fine for a server; for anything else, await it`])
   }
 
   // Logs are kept whole (up to LOG_CAP a run); the reply cuts them, like the returned value, only when it has to.

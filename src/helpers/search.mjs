@@ -235,6 +235,7 @@ export function createSearch(env) {
    * hidden, ignored, all }) → [{ file, line, text, before?, after? }], or paths with { files: true }, or
    * { path: n } with { count: true }. `pattern` may be a RegExp; its i flag is honoured. */
   async function grep(pattern, options = {}) {
+    if (typeof options === 'string' || Array.isArray(options)) options = { path: options }
     const run = env.run()
     noteUnknown(run, 'grep', options, GREP_OPTIONS, { cwd: 'path', include: 'glob', exclude: "glob: '!pattern'", ignore: "glob: '!pattern'", limit: 'max', maxCount: 'max' })
     let ignoreCase = Boolean(options.ignoreCase ?? options.i)
@@ -310,7 +311,8 @@ export function createSearch(env) {
 
   async function ripgrepSearch(pattern, targets, { ignoreCase, fixed, word, multiline, globs, type, mode, before, after, max, run, scope }) {
     const args = common(scope, globs, type)
-    args.push('--crlf') // $ matches before \r\n too, as in the Node search
+    // $ matches before \r\n too, as in the Node search. Not with \r or \s, which match that \r themselves
+    if (pattern.includes('$') && !fixed && !/\\[rs]/.test(pattern)) args.push('--crlf')
     if (ignoreCase) args.push('-i')
     if (fixed) args.push('-F')
     if (word) args.push('-w')
