@@ -87,7 +87,7 @@ What the numbers show:
 
 ### Against Claude Code's own Code Mode
 
-Claude Code has an experimental Code Mode of its own. It starts only in an interactive session in a terminal, so `bench/stress/terminal.mjs` runs the same eleven tasks in such sessions through tmux and reads the numbers from each session's transcript. Every way ran in that kind of session, so all rows come from the same setup. Claude Haiku, Claude Code 2.1.331 on 2026-11-24, three runs for each row, 198 sessions:
+Claude Code has an experimental Code Mode of its own. At the time its documentation named only interactive sessions in a terminal, so `bench/stress/terminal.mjs` runs the same eleven tasks in such sessions through tmux and reads the numbers from each session's transcript. Every way ran in that kind of session, so all rows come from the same setup. Claude Haiku, Claude Code 2.1.331 on 2026-11-24, three runs for each row, 198 sessions:
 
 | Sum of the eleven tasks | Right | Model calls | Input tokens | Output tokens | Cost (USD) | Time (s) |
 | :- | :-: | -: | -: | -: | -: | -: |
@@ -108,7 +108,7 @@ What the numbers show:
 - **Running both gains nothing.** With Code Mode on and lever connected, the model used lever in none of 33 sessions.
 - This is Haiku only, and Code Mode is experimental: it can change in any release.
 
-So where both can run, in a terminal session, they do about the same work for each model call. Where Code Mode cannot start (`claude -p`, background sessions, other clients such as Codex), lever does. [bench/results/2026-11-24-code-mode.md](bench/results/2026-11-24-code-mode.md) has the method, the tables by task and what the code of each side showed.
+So in a terminal session, where both can run, they do about the same work for each model call. Code Mode also runs in `claude -p` now, which is not measured here. Where it cannot start (background sessions, apps that start Claude Code under a label of their own, other clients such as Codex), lever can do that work. [bench/results/2026-11-24-code-mode.md](bench/results/2026-11-24-code-mode.md) has the method, the tables by task and what the code of each side showed.
 
 ### In Grok Build
 
@@ -157,6 +157,8 @@ lever doctor     # checks the setup and runs one test
 - `lever waits on` lets the `sleep` in Claude Code's own Bash commands end early too. See [Waiting](#waiting).
 
 Start a new session after installing. In Claude Code, `/mcp` lists `lever`.
+
+`claude -p` cannot ask you for permission, so in its default permission mode it refuses lever until you allow the tool: `claude -p --allowedTools mcp__lever__run < prompt.txt`. This allows every step lever makes, within your `deny` and `ask` rules and hooks. See [Safety](#safety).
 
 ## Waiting
 
@@ -271,14 +273,15 @@ When a listed guard cannot load, lever refuses every step and says why. When the
 
 ## Compared with Claude Code's built-in Code Mode
 
-Claude Code added an experimental Code Mode in v2.1.323 (November 2026). The facts in the left column come from its [documentation](https://code.claude.com/docs/en/code-mode), read on 2026-11-21. A measurement of the two in the same terminal sessions is under [Measurements](#against-claude-codes-own-code-mode).
+Claude Code added an experimental Code Mode in v2.1.323 (November 2026). The left column comes from its [documentation](https://code.claude.com/docs/en/code-mode) and the [changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md), read on 2026-12-23. The documentation still names only the terminal; the rows on `-p`, background sessions and app labels are what Claude Code 2.1.354 did on that day. A measurement of the two in the same terminal sessions is under [Measurements](#against-claude-codes-own-code-mode).
 
 | | Built-in Code Mode | lever |
 | :- | :- | :- |
-| Where it works | Interactive terminal sessions only. Not in `-p`, the Agent SDK, VS Code, the Desktop app, cloud sessions or background sessions | Any session type in Claude Code, Codex, and other MCP clients |
-| Models and accounts | Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2, through the Anthropic API only (no Bedrock, Vertex, gateways or API key helpers) | Whatever the client uses |
-| What it turns off | Remote Control, Claude in Chrome, computer use, some plugins and mods, OpenTelemetry export | Nothing. It is one more tool next to the normal ones |
-| Resuming a session | A Code Mode session resumes only with Code Mode on | No effect on sessions |
+| Where it works | Interactive terminal sessions, `claude -p` and the Agent SDK. Not in new background sessions, VS Code, the Desktop app, cloud sessions, or apps that set their own `CLAUDE_CODE_ENTRYPOINT` | Clients that start MCP servers over stdio. Tested in Claude Code (terminal, `-p`, background session), Codex and Grok Build |
+| How to turn it on | Terminal: `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`. `claude -p`: only through `--settings '{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}'`; the variable alone is ignored without a message | `lever install`. In `claude -p` also `--allowedTools mcp__lever__run`, unless the permission mode allows it |
+| Models and accounts | Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2 or later, through the Anthropic API, Bedrock, Google Cloud's Agent Platform or Microsoft Foundry. No gateways, and no API key helper on a direct connection | Whatever the client uses |
+| What it turns off | Claude in Chrome, computer use, MCP events, sending files to connectors | Nothing. It is one more tool next to the normal ones |
+| Resuming a session | With Code Mode off, a Code Mode session usually moves to the ordinary tools for good (since v2.1.339) | No effect on sessions |
 | Checks for each call | `deny` and `ask` rules, `PreToolUse` hooks, permission prompts | `deny` rules, `ask` rules (the step is refused with a message), `PreToolUse` and `PostToolUse` hooks, guard modules. No prompts |
 | Shell sandbox | Shell commands follow Claude Code's sandbox settings | Not applied |
 | What you see | Each tool call, such as an edit's diff. The code is in the transcript viewer | One call with the code and the reply |

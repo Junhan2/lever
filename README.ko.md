@@ -87,7 +87,7 @@ Claude Opus, 99회, 결과 모두 정답:
 
 ### Claude Code 의 Code Mode 와 나란히
 
-Claude Code 에는 실험 기능인 자체 Code Mode 가 있습니다. 터미널에서 직접 연 대화형 세션에서만 켜지므로, `bench/stress/terminal.mjs` 가 같은 과제 11개를 tmux 로 띄운 대화형 세션에서 돌리고 세션 기록에서 숫자를 읽습니다. 모든 방식을 같은 종류의 세션에서 돌렸으므로 아래 줄은 모두 같은 조건입니다. Claude Haiku, 2026-11-24 의 Claude Code 2.1.331, 줄마다 3회, 세션 198개입니다.
+Claude Code 에는 실험 기능인 자체 Code Mode 가 있습니다. 당시 공식 문서에는 터미널에서 직접 연 대화형 세션만 나와 있어서, `bench/stress/terminal.mjs` 가 같은 과제 11개를 tmux 로 띄운 대화형 세션에서 돌리고 세션 기록에서 숫자를 읽습니다. 모든 방식을 같은 종류의 세션에서 돌렸으므로 아래 줄은 모두 같은 조건입니다. Claude Haiku, 2026-11-24 의 Claude Code 2.1.331, 줄마다 3회, 세션 198개입니다.
 
 | 과제 11개의 합 | 정답 | 모델 호출 | 입력 토큰 | 출력 토큰 | 비용(USD) | 시간(초) |
 | :- | :-: | -: | -: | -: | -: | -: |
@@ -108,7 +108,7 @@ Claude Code 에는 실험 기능인 자체 Code Mode 가 있습니다. 터미널
 - **둘을 같이 켜도 얻는 것이 없습니다.** Code Mode 를 켜고 lever 를 연결한 세션 33개에서 모델은 lever 를 한 번도 쓰지 않았습니다.
 - Haiku 만 잰 결과입니다. Code Mode 는 실험 기능이라 판마다 바뀔 수 있습니다.
 
-정리하면, 둘 다 켤 수 있는 터미널 세션에서는 모델 호출 한 번이 하는 일이 비슷합니다. Code Mode 가 켜지지 않는 곳(`claude -p`, 백그라운드 세션, Codex 같은 다른 클라이언트)에서는 lever 가 그 일을 합니다. 방법, 과제별 표, 양쪽 코드에서 드러난 것은 [bench/results/2026-11-24-code-mode.md](bench/results/2026-11-24-code-mode.md) 에 있습니다(영문).
+정리하면, 둘 다 켤 수 있는 터미널 세션에서는 모델 호출 한 번이 하는 일이 비슷합니다. 지금은 Code Mode 가 `claude -p` 에서도 켜지지만, 여기서는 재지 않았습니다. Code Mode 가 켜지지 않는 곳(백그라운드 세션, 자체 이름표로 Claude Code 를 띄우는 앱, Codex 같은 다른 클라이언트)에서는 lever 가 그 일을 할 수 있습니다. 방법, 과제별 표, 양쪽 코드에서 드러난 것은 [bench/results/2026-11-24-code-mode.md](bench/results/2026-11-24-code-mode.md) 에 있습니다(영문).
 
 ### Grok Build 에서
 
@@ -157,6 +157,8 @@ lever doctor     # 설정을 점검하고 시험 실행을 한 번 함
 - `lever waits on` 을 켜면 Claude Code 의 Bash 명령에 든 `sleep` 도 일찍 끝납니다. [기다리기](#기다리기)를 보세요.
 
 설치한 뒤 새 세션을 여세요. Claude Code 에서는 `/mcp` 목록에 `lever` 가 보입니다.
+
+`claude -p` 는 권한을 물어볼 수 없어서, 기본 권한 모드에서는 도구를 허용할 때까지 lever 를 거절합니다. `claude -p --allowedTools mcp__lever__run < prompt.txt` 처럼 허용하세요. 그러면 `deny`·`ask` 규칙과 hook 이 막지 않는 한 lever 가 하는 모든 단계가 허용됩니다. [안전](#안전)을 보세요.
 
 ## 기다리기
 
@@ -271,14 +273,15 @@ export default function ({ tool, input, cwd }) {
 
 ## Claude Code 에 들어 있는 Code Mode 와 비교
 
-Claude Code 는 v2.1.323(2026년 11월)에서 실험 기능 Code Mode 를 넣었습니다. 왼쪽 칸은 2026-11-21 에 읽은 [공식 문서](https://code.claude.com/docs/en/code-mode) 내용입니다. 같은 터미널 세션에서 둘을 나란히 잰 결과는 [측정](#claude-code-의-code-mode-와-나란히)에 있습니다.
+Claude Code 는 v2.1.323(2026년 11월)에서 실험 기능 Code Mode 를 넣었습니다. 왼쪽 칸은 2026-12-23 에 읽은 [공식 문서](https://code.claude.com/docs/en/code-mode)와 [변경 기록](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md) 내용입니다. 공식 문서에는 아직 터미널만 나와 있습니다. `-p`, 백그라운드 세션, 앱 이름표에 관한 내용은 그날 Claude Code 2.1.354 에서 직접 확인한 것입니다. 같은 터미널 세션에서 둘을 나란히 잰 결과는 [측정](#claude-code-의-code-mode-와-나란히)에 있습니다.
 
 | | 기본 Code Mode | lever |
 | :- | :- | :- |
-| 쓸 수 있는 곳 | 터미널에서 직접 연 대화형 세션만. `-p`, Agent SDK, VS Code, 데스크톱 앱, 클라우드 세션, 백그라운드 세션에서는 안 됨 | Claude Code 의 모든 세션 종류, Codex, 다른 MCP 클라이언트 |
-| 모델과 계정 | Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2. Anthropic API 직결만(Bedrock, Vertex, 게이트웨이, API 키 도우미 불가) | 클라이언트가 쓰는 그대로 |
-| 꺼지는 기능 | Remote Control, Claude in Chrome, computer use, 일부 플러그인과 mod, OpenTelemetry 내보내기 | 없음. 평소 도구 옆에 도구 하나가 더 생길 뿐 |
-| 세션 이어 하기 | Code Mode 세션은 Code Mode 를 켠 상태로만 이어 할 수 있음 | 세션에 영향 없음 |
+| 쓸 수 있는 곳 | 터미널에서 직접 연 대화형 세션, `claude -p`, Agent SDK. 새 백그라운드 세션, VS Code, 데스크톱 앱, 클라우드 세션, `CLAUDE_CODE_ENTRYPOINT` 를 따로 정하는 앱에서는 안 됨 | stdio 로 MCP 서버를 띄우는 클라이언트. Claude Code(터미널, `-p`, 백그라운드 세션), Codex, Grok Build 에서 시험함 |
+| 켜는 방법 | 터미널: `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`. `claude -p`: `--settings '{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}'` 로만 켜짐. 환경변수만 주면 알림 없이 무시됨 | `lever install`. `claude -p` 에서는 권한 모드가 허용하지 않으면 `--allowedTools mcp__lever__run` 도 필요 |
+| 모델과 계정 | Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2 와 그 뒤 모델. Anthropic API, Bedrock, Google Cloud Agent Platform, Microsoft Foundry. 게이트웨이와, 직접 연결할 때의 API 키 도우미는 불가 | 클라이언트가 쓰는 그대로 |
+| 꺼지는 기능 | Claude in Chrome, computer use, MCP events, 커넥터로 파일 보내기 | 없음. 평소 도구 옆에 도구 하나가 더 생길 뿐 |
+| 세션 이어 하기 | Code Mode 를 끄고 이어 하면 대개 평소 도구로 완전히 바뀜(v2.1.339 부터) | 세션에 영향 없음 |
 | 호출마다 하는 검사 | `deny`·`ask` 규칙, `PreToolUse` hook, 확인 창 | `deny` 규칙, `ask` 규칙(메시지와 함께 거절), `PreToolUse`·`PostToolUse` hook, 가드 모듈. 확인 창 없음 |
 | 셸 격리 | 셸 명령은 Claude Code 의 sandbox 설정을 따름 | 적용 안 함 |
 | 화면에 보이는 것 | 편집 변경 내역 같은 도구 호출 하나하나. 코드는 대화 기록 보기 화면에 | 코드와 답이 담긴 호출 하나 |
