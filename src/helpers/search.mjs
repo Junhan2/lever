@@ -204,6 +204,7 @@ export function createSearch(env) {
     if (options.cwd && !path.isAbsolute(full)) full = toSlash(path.join(options.cwd, full))
     full = stripDot(path.posix.normalize(full))
     const root = globRoot(full)
+    run.looked?.set(absolute(root || '.'), 'folder')
     await check(run, 'Glob', { pattern: full, path: absolute(root || '.') }, full)
     const started = Date.now()
     let files = []
@@ -254,6 +255,7 @@ export function createSearch(env) {
     const globs = [options.glob ?? []].flat()
     for (const target of targets) {
       const input = { pattern, path: absolute(target), output_mode: mode }
+      if (run.looked) run.looked.set(input.path, statSync(input.path, { throwIfNoEntry: false })?.isDirectory() ? 'folder' : 'file')
       if (globs.length) input.glob = globs.join(',')
       if (options.type) input.type = options.type
       if (ignoreCase) input['-i'] = true

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Agents that are kept from calling sleep write `perl -e 'select(undef,undef,undef,10)'` instead. That one form goes to
+# the sleep beside this file; anything else goes to the real perl unchanged.
+here=${0%/*}
+if [ $# -eq 2 ] && [ "$1" = -e ]; then
+  case $2 in
+    'select(undef,undef,undef,'*')' | 'select(undef,undef,undef,'*');')
+      seconds=${2#'select(undef,undef,undef,'}
+      seconds=${seconds%%)*}
+      case $seconds in '' | *[!0-9.]*) ;; *) exec "$here/sleep" "$seconds" ;; esac
+      ;;
+  esac
+fi
+IFS=:
+for dir in $PATH; do
+  [ -x "$dir/perl" ] && ! [ "$dir/perl" -ef "$0" ] && exec "$dir/perl" "$@"
+done
+exec /usr/bin/perl "$@"

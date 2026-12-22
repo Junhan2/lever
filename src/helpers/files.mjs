@@ -221,6 +221,7 @@ export function createFiles(env) {
     const file = absolute(input, 'read')
     noteUnknown(run, 'read', options, ['from', 'to', 'encoding'], { offset: 'from', limit: 'to', start: 'from', end: 'to' })
     const ranged = options.from !== undefined || options.to !== undefined
+    run.looked?.set(file, 'file')
     const range = ranged ? { offset: Math.max(1, options.from ?? 1), limit: (options.to ?? Infinity) - Math.max(1, options.from ?? 1) + 1 } : {}
     await check(run, 'Read', { file_path: file, ...range }, shown(file))
     const data = await fs.readFile(file).catch(async error => {
@@ -342,6 +343,7 @@ export function createFiles(env) {
   function exists(input) {
     const run = env.run()
     const file = absolute(input, 'exists')
+    run.looked?.set(file, 'file')
     const call = { label: `exists('${shown(file)}')` }
     run.loose.add(call)
     const found = check(run, 'Read', { file_path: file }, shown(file)).then(() =>
@@ -362,6 +364,7 @@ export function createFiles(env) {
   async function ls(input = '.') {
     const run = env.run()
     const dir = absolute(input, 'ls')
+    run.looked?.set(dir, 'folder')
     await check(run, 'Glob', { pattern: '*', path: dir }, shown(dir))
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(async error => {
       throw await explain(error, 'ls', dir)
@@ -414,5 +417,5 @@ export function createFiles(env) {
     return { run: target.id, restored, skipped, ...(left.size ? { note: `skipped files changed since; undo(${target.id}, {force: true}) puts them back anyway` } : {}) }
   }
 
-  return { read, write, edit, exists, ls, undo }
+  return { read, write, edit, exists, ls, undo, absolute, check: (run, file) => check(run, 'Read', { file_path: file }, shown(file)) }
 }

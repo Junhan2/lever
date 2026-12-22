@@ -14,6 +14,7 @@ const DEFAULTS = {
   hooks: 'auto', // run Claude Code's PreToolUse/PostToolUse hooks for every step inside the code
   shell: null, // null: bash when present, else sh
   spillDir: null, // where cut output is saved; null: <tmp>/lever-<uid>
+  waits: 'on', // commands use a sleep that ends when nothing is left to wait for
   mcpImport: ['claude', 'project'], // which MCP server lists to offer as mcp.<server>.<tool>()
 }
 
@@ -74,6 +75,7 @@ export function loadConfig(projectDir = process.env.CLAUDE_PROJECT_DIR || proces
     guards: [...(file.guards ?? []), ...(envList('LEVER_GUARDS') ?? [])],
     shell: pick('shell', process.env.LEVER_SHELL),
     spillDir: pick('spillDir', process.env.LEVER_SPILL_DIR) ?? path.join(os.tmpdir(), `${NAME}-${os.userInfo().uid}`),
+    waits: pick('waits', process.env.LEVER_WAITS),
     mcpImport: pick('mcpImport', envList('LEVER_MCP_IMPORT')),
     mcpServers: file.mcpServers ?? {}, // more servers for mcp.<server>, in the .mcp.json shape
   }

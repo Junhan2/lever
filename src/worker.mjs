@@ -11,6 +11,7 @@ const { config } = workerData
 const session = createSession(config, {
   onChild: (pid, added) => parentPort.postMessage({ type: 'child', pid, added }),
   onStep: (id, step) => parentPort.postMessage({ type: 'step', id, label: `${step.kind} ${step.label}`.slice(0, 120) }),
+  onWait: (id, waiting) => parentPort.postMessage({ type: 'wait', id, waiting }),
   mcp: env => createMcp(env, config),
 })
 

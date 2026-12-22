@@ -1,0 +1,188 @@
+// until(question): waits for an answer instead of for time. The question is code. lever notes which files it looks at
+// and asks again when one of them changes, so the answer comes when it is there, and nothing runs in between. When what
+// writes those files has ended and the answer is still no, it can never be yes, and until says so at once.
+import { spawn } from 'node:child_process'
+import { existsSync, promises as fs, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { isShellResult, render, seconds, short } from '../format.mjs'
+
+/** The folder with the sleep and perl that lever's commands use in place of the system's (see waits/sleep). */
+export const WAITS_DIR = fileURLToPath(new URL('../waits', import.meta.url))
+const SLEEP = path.join(WAITS_DIR, 'sleep')
+export const canWatch = process.platform !== 'win32' && existsSync('/usr/bin/perl')
+
+const TICK = 50 // how often the files' size and time are looked at
+const REST = 10 // a look that takes a second is followed by ten seconds of rest, so waiting never loads the machine
+const LATE = 0.05 // what cannot be watched is asked again before the wait is this much longer
+const SLOWEST = 15_000
+
+class UntilError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'UntilError'
+  }
+}
+
+/** Whether an answer means yes. grep finding nothing gives [], and a command that failed gives a result object. */
+function isYes(value) {
+  if (isShellResult(value)) return value.ok
+  if (Array.isArray(value)) return value.length > 0
+  if (value !== null && typeof value === 'object' && Object.prototype.toString.call(value) === '[object Object]') return Object.keys(value).length > 0
+  return Boolean(value)
+}
+
+/** Whether an error means "not yet" (a file that is not there, a command that fails, a refused connection) and not a
+ * mistake in the code. */
+const isNotYet = error => Boolean(error?.code ?? error?.cause?.code) || error?.name === 'ShellError' || error?.name === 'McpError'
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+/** env: { als, run(), files, onChild(pid, added), onWait(run, waiting), timeoutMs } */
+export function createUntil(env) {
+  /** Watches the processes that write the files. `result` becomes ['ended', seconds since the last change] or
+   * ['quiet']; `onWriting` is called when a process is seen writing. */
+  function watchWriters(files, onWriting) {
+    const watch = { files: files.join('\0'), result: null, stop() {} }
+    if (!canWatch) return watch
+    const child = spawn(SLEEP, ['--still', '864000', ...files], { stdio: ['ignore', 'pipe', 'ignore'] })
+    env.onChild?.(child.pid, true)
+    child.on('error', () => {})
+    child.stdout.on('data', chunk => {
+      for (const line of String(chunk).trim().split('\n')) {
+        if (line === 'writing') onWriting()
+        else watch.result = line.split(' ')
+      }
+    })
+    child.on('exit', () => env.onChild?.(child.pid, false))
+    watch.stop = () => child.kill()
+    return watch
+  }
+
+  const stateOf = async file => {
+    const info = await fs.stat(file).catch(() => null)
+    return info ? `${info.ino}:${info.size}:${info.mtimeMs}` : ''
+  }
+  const stateOfAll = async files => (await Promise.all(files.map(stateOf))).join(' ')
+
+  /** The end of a file, for the message that says why a wait is over. */
+  function lastLines(file) {
+    try {
+      return readFileSync(file, 'utf8').trimEnd().split('\n').slice(-4).map(line => `  ${short(line, 200)}`).join('\n')
+    } catch {
+      return ''
+    }
+  }
+
+  async function ask(question, run, limit, label) {
+    let watch = null
+    let last = null
+    try {
+      for (;;) {
+        const ended = watch?.result?.[0] === 'ended'
+        const look = Object.assign(Object.create(run), { steps: [], notes: [], bytesIn: 0, looked: new Map() })
+        const from = Date.now()
+        try {
+          const value = await env.als.run(look, question)
+          last = { value }
+        } catch (error) {
+          if (!isNotYet(error)) throw error
+          last = { error }
+        }
+        run.bytesIn += look.bytesIn
+        if ('value' in last && isYes(last.value)) {
+          run.note(look.notes)
+          return last.value
+        }
+        const cost = Date.now() - from
+        const files = [...look.looked].filter(([, kind]) => kind === 'file').map(([file]) => file)
+        const onlyFiles = files.length > 0 && files.length === look.looked.size && files.every(existsSync)
+        if (ended && onlyFiles && watch.files === files.join('\0')) {
+          const ago = Number(watch.result[1])
+          throw new UntilError(`this will never be true: what was writing ${files.map(file => path.basename(file)).join(', ')} has ended${ago > 1 ? ` (last change ${seconds(ago * 1000)} ago)` : ''}, and ${label} is still not true.\n${files.slice(0, 2).map(lastLines).join('\n')}`)
+        }
+        if (watch && watch.files !== (onlyFiles ? files.join('\0') : '')) {
+          watch.stop()
+          watch = null
+        }
+        if (onlyFiles) watch ??= watchWriters(files, limit.lift)
+        const before = look.looked.size ? await stateOfAll(files) : ''
+        const rested = Date.now() + Math.max(TICK, cost * REST)
+        const again = onlyFiles ? Infinity : Date.now() + Math.min(SLOWEST, Math.max(250, cost * REST, (Date.now() - limit.start) * LATE))
+        for (;;) {
+          env.check(run)
+          const now = Date.now()
+          if (now >= limit.end) throw new UntilError(`not true after ${seconds(now - limit.start)}: ${label}. The last look gave ${last.error ? short(last.error.message, 300) : short(render(last.value) || String(last.value), 300)}`)
+          if (now >= again) break
+          if (now >= rested && ((files.length && (await stateOfAll(files)) !== before) || (watch?.result?.[0] === 'ended' && !ended))) break
+          await wait(Math.min(TICK, limit.end - now))
+        }
+      }
+    } finally {
+      watch?.stop()
+    }
+  }
+
+  /** until('job.log'): the text of the file once nothing writes it any more. */
+  async function finished(file, run, limit) {
+    let watch = null
+    let same = null
+    let since = 0
+    try {
+      for (;;) {
+        env.check(run)
+        const now = Date.now()
+        if (existsSync(file)) {
+          watch ??= watchWriters([file], limit.lift)
+          if (!canWatch) {
+            const state = await stateOf(file)
+            if (state !== same) [same, since] = [state, now]
+            if (now - since > 5000) watch.result = ['quiet']
+          }
+          if (watch.result) {
+            if (watch.result[0] !== 'ended') run.note([`until: nothing was seen writing ${path.basename(file)}, so it was taken as finished`])
+            return await env.files.read(file)
+          }
+        }
+        if (now >= limit.end) throw new UntilError(`${path.basename(file)} ${existsSync(file) ? 'is still being written' : 'does not exist'} after ${seconds(now - limit.start)}`)
+        await wait(TICK)
+      }
+    } finally {
+      watch?.stop()
+    }
+  }
+
+  /** until(() => question, { timeout }) or until(file, { timeout }); timeout in ms. */
+  return async function until(what, { timeout } = {}) {
+    const run = env.run()
+    const start = Date.now()
+    let lifted = false
+    // Without a time limit of its own, a wait lasts as long as another run may; but while a job is seen writing the file
+    // there is something to wait for, and a run that only waits costs nothing.
+    const limit = {
+      start,
+      end: start + (timeout ?? env.timeoutMs),
+      lift() {
+        if (timeout === undefined) limit.end = Infinity
+        if (!lifted) env.onWait?.(run, true)
+        lifted = true
+      },
+    }
+    if (timeout !== undefined) limit.lift()
+    const isQuestion = typeof what === 'function'
+    const file = isQuestion ? null : env.files.absolute(what, 'until')
+    if (file) await env.files.check(run, file)
+    const label = isQuestion ? short(String(what).replace(/^(?:async\s*)?\(\)\s*=>\s*/, ''), 80) : path.basename(file)
+    const step = (ok, detail) => run.step({ kind: 'until', label, ok, detail, ms: Date.now() - start })
+    try {
+      const value = isQuestion ? await ask(what, run, limit, label) : await finished(file, run, limit)
+      step(true, 'true')
+      return value
+    } catch (error) {
+      step(false, error.name === 'UntilError' ? 'not true' : 'error')
+      throw error
+    } finally {
+      if (lifted) env.onWait?.(run, false)
+    }
+  }
+}

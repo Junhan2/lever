@@ -31,6 +31,7 @@ export function createRunner(config) {
     const entry = pending.get(message.id)
     if (!entry) return
     if (message.type === 'step') entry.onStep?.(message.label)
+    else if (message.type === 'wait') pause(message.id, entry, message.waiting)
     else if (message.type === 'done') finish(message.id, message.reply)
   }
 
@@ -40,6 +41,21 @@ export function createRunner(config) {
     pending.delete(id)
     entry.timers.forEach(clearTimeout)
     if (!entry.answered) entry.resolve(reply)
+  }
+
+  /** While a run only waits (until), its time limit stands still, up to the background limit. A limit the caller gave
+   * is kept. */
+  function pause(id, entry, waiting) {
+    if (entry.fixedLimit) return
+    entry.waits += waiting ? 1 : -1
+    if (entry.waits !== (waiting ? 1 : 0)) return
+    clearTimeout(entry.limitTimer)
+    const now = Date.now()
+    if (waiting) entry.left = entry.limitAt - now
+    const last = entry.startedAt + config.backgroundTimeoutMs
+    entry.limitAt = waiting ? last : Math.min(last, now + entry.left)
+    entry.limitTimer = setTimeout(() => stop(id, `stopped after ${seconds(Date.now() - entry.startedAt)}`), entry.limitAt - now)
+    entry.timers.push(entry.limitTimer)
   }
 
   function answerEarly(id, text) {
@@ -52,6 +68,7 @@ export function createRunner(config) {
       // a run that continues in the background gets the background time limit
       clearTimeout(entry.limitTimer)
       const left = Math.max(0, config.backgroundTimeoutMs - (Date.now() - entry.startedAt))
+      entry.limitAt = Date.now() + left
       entry.limitTimer = setTimeout(() => stop(id, `stopped after ${seconds(config.backgroundTimeoutMs)}`), left)
       entry.timers.push(entry.limitTimer)
     }
@@ -103,7 +120,7 @@ export function createRunner(config) {
     const softLimitMs = !background && options.autoBackgroundMs > 0 ? options.autoBackgroundMs : null
     worker.postMessage({ type: 'run', id, code, timeoutMs: limit, softLimitMs })
     return new Promise(resolve => {
-      const entry = { resolve, worker, startedAt: Date.now(), timers: [], answered: false, fixedLimit: options.timeoutMs !== undefined, onStep: options.onStep }
+      const entry = { resolve, worker, startedAt: Date.now(), limitAt: Date.now() + limit, waits: 0, timers: [], answered: false, fixedLimit: options.timeoutMs !== undefined, onStep: options.onStep }
       pending.set(id, entry)
       entry.limitTimer = setTimeout(() => stop(id, `stopped after ${seconds(limit)}`), limit)
       entry.timers.push(entry.limitTimer)

@@ -4,15 +4,18 @@
 //   lever run -e CODE | FILE   run code once in this folder and print the reply
 //   lever install [--claude] [--codex] [--scope user|project|local] [--force] [--dry-run]
 //   lever uninstall [--claude] [--codex] [--scope ...] [--dry-run]
+//   lever waits [on|off]       let the sleeps in Claude Code's Bash commands end when nothing is left to wait for
 //   lever doctor               check the setup
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { configPath, loadConfig, NAME, VERSION } from '../src/config.mjs'
-import { loadGuardModules, loadHooks, readSettings } from '../src/guard.mjs'
+import { claudeDir, loadGuardModules, loadHooks, readSettings } from '../src/guard.mjs'
 import { serverList } from '../src/helpers/mcp.mjs'
 import { findRipgrep } from '../src/helpers/search.mjs'
+import { canWatch, WAITS_DIR } from '../src/helpers/until.mjs'
 import { createRunner } from '../src/runner.mjs'
 import { startServer } from '../src/server.mjs'
 
@@ -106,6 +109,48 @@ function uninstall() {
   return 0
 }
 
+/** Turns the waits for Claude Code's own Bash tool on or off: one SessionStart hook in the user's settings. */
+function waits() {
+  const file = path.join(claudeDir(), 'settings.json')
+  const mine = hook => /[\\/]waits[\\/]enable'?$/.test(hook?.command ?? '')
+  let settings = {}
+  if (existsSync(file)) {
+    try {
+      settings = JSON.parse(readFileSync(file, 'utf8'))
+    } catch (error) {
+      console.error(`${file} is not valid JSON (${error.message}); nothing was changed`)
+      return 1
+    }
+  }
+  const groups = settings.hooks?.SessionStart ?? []
+  const isOn = groups.some(group => group.hooks?.some(mine))
+  if (rest[0] === undefined) {
+    const saved = path.join(process.env.TMPDIR || '/tmp', `lever-waits-${os.userInfo().uid}`, 'saved')
+    const lines = existsSync(saved) ? readFileSync(saved, 'utf8').trim().split('\n').map(line => line.split(' ').map(Number)) : []
+    console.log(`waits in Claude Code's Bash commands: ${isOn ? 'on' : 'off'} (${file})`)
+    if (lines.length) console.log(`${lines.length} sleeps ended early since ${new Date(lines[0][0] * 1000).toLocaleString()}; ${(lines.reduce((sum, line) => sum + line[1], 0) / 60).toFixed(0)} minutes that were asked for were not slept`)
+    return 0
+  }
+  if (rest[0] !== 'on' && rest[0] !== 'off') {
+    console.error('Usage: lever waits [on|off]')
+    return 2
+  }
+  if (rest[0] === 'on' && !canWatch) {
+    console.error('waits need /usr/bin/perl and macOS or Linux')
+    return 1
+  }
+  const others = groups.map(group => (group.hooks?.some(mine) ? { ...group, hooks: group.hooks.filter(hook => !mine(hook)) } : group)).filter(group => group.hooks?.length !== 0)
+  const next = rest[0] === 'on' ? [...others, { hooks: [{ type: 'command', command: `'${path.join(realpathSync(WAITS_DIR), 'enable')}'` }] }] : others
+  settings.hooks = { ...settings.hooks, SessionStart: next }
+  if (next.length === 0) delete settings.hooks.SessionStart
+  if (Object.keys(settings.hooks).length === 0) delete settings.hooks
+  mkdirSync(path.dirname(file), { recursive: true })
+  if (existsSync(file)) copyFileSync(file, `${file}.lever-backup`)
+  writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`)
+  console.log(`waits are ${rest[0]} for sessions that start from now on (${file}${existsSync(`${file}.lever-backup`) ? `, the file before is ${path.basename(file)}.lever-backup` : ''})`)
+  return 0
+}
+
 async function runOnce() {
   const config = loadConfig(process.cwd())
   let code
@@ -176,13 +221,14 @@ const commands = {
   run: runOnce,
   install,
   uninstall,
+  waits,
   doctor,
   version: () => {
     console.log(VERSION)
     return 0
   },
   help: () => {
-    console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 8).map(line => line.replace(/^\/\/ ?/, '')).join('\n'))
+    console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 9).map(line => line.replace(/^\/\/ ?/, '')).join('\n'))
     return 0
   },
 }
