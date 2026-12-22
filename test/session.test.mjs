@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -119,4 +119,37 @@ test('a long string inside a returned object is cut only when the reply would be
   assert.ok(long.text.includes('END'))
   assert.match(long.text, /full text: /)
   assert.ok(readFileSync(long.file, 'utf8').includes(`${'b'.repeat(5000)}END`))
+})
+
+test('the reply waits for changes the code did not await, and undo covers them', async () => {
+  const dir = project({ 'a.txt': '1', 'b.txt': '1' })
+  const session = createSession(configFor(dir))
+  const loop = await session.run('1', "['a.txt', 'b.txt'].forEach(async f => { await write(f, (await read(f)) + '2') })")
+  assert.match(loop.text, /changed: a\.txt, b\.txt/)
+  assert.match(loop.text, /forEach does not wait/)
+  const failed = await session.run('2', "await Promise.all([edit('a.txt', 'nope', 'x'), edit('b.txt', '12', '3')])")
+  assert.equal(failed.isError, true)
+  assert.match(failed.text, /changed: b\.txt/)
+  await session.run('3', 'await undo()')
+  await session.run('4', 'await undo()')
+  assert.equal(readFileSync(path.join(dir, 'b.txt'), 'utf8'), '1')
+})
+
+test('undo keeps a file it skipped, so force can still put it back', async () => {
+  const dir = project({ 'a.txt': '1' })
+  const session = createSession(configFor(dir))
+  await session.run('1', "await write('a.txt', '2')")
+  writeFileSync(path.join(dir, 'a.txt'), '3')
+  assert.match((await session.run('2', 'await undo()')).text, /skipped: \["a\.txt"\]/)
+  await session.run('3', 'await undo(1, { force: true })')
+  assert.equal(readFileSync(path.join(dir, 'a.txt'), 'utf8'), '1')
+})
+
+test('a failed write is not listed as a change, and empty and non-finite values are shown', async () => {
+  const session = createSession(configFor(project({ 'src/a.txt': 'x' })))
+  const reply = await session.run('1', "await write('src', 'x')")
+  assert.match(reply.text, /that is a folder/)
+  assert.doesNotMatch(reply.text, /changed:/)
+  assert.equal((await session.run('2', 'return {}')).text, '{}')
+  assert.equal((await session.run('3', 'return { rate: 0 / 0 }')).text, 'rate: NaN')
 })

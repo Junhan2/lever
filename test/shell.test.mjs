@@ -88,3 +88,36 @@ test('a guard refusal stops the step even with nothrow', async () => {
   assert.equal(env.current.steps.at(-1).detail, 'refused')
   assert.equal((await $`echo fine`.text()), 'fine')
 })
+
+test('backslashes written for the shell reach it; the escapes a template needs still work', async () => {
+  const $ = createShell(makeEnv(project({ 'a.txt': 'a.b\naxb\nfoo\n' })))
+  assert.equal(await $`grep -c 'a\.b' a.txt`.text(), '1')
+  assert.equal(await $`grep -c 'a\\.b' a.txt`.text(), '1') // escaped twice, as JavaScript asks for
+  assert.equal(await $`grep "axb\|foo" a.txt`.text(), 'axb\nfoo')
+  assert.equal(await $`sed -nE 's/(f)oo/\1X/p' a.txt`.text(), 'fX')
+  assert.equal(await $`printf '%s' "say \"hi\" \u0041\x42" '\`x\`'`.text(), 'say "hi" AB`x`')
+  assert.equal(await $`printf '%s' 'one\ntwo'`.text(), 'one\ntwo')
+})
+
+test('a process left behind does not hold the command, and a timeout ends what ignores SIGTERM', { skip: process.platform === 'win32' }, async () => {
+  const pids = new Set()
+  const env = makeEnv(project())
+  env.onChild = (pid, added) => (added ? pids.add(pid) : pids.delete(pid))
+  const $ = createShell(env)
+  const started = Date.now()
+  assert.equal(await $`sleep 30 & echo up`.text(), 'up')
+  await $`(trap '' TERM; sleep 30) & wait`.timeout(100).nothrow()
+  assert.ok(Date.now() - started < 10_000)
+  assert.ok(env.current.notes.some(note => /left a process running/.test(note)))
+  const [left] = pids // the session ends what is still there by these numbers
+  process.kill(-left, 'SIGKILL')
+})
+
+test('a guard sees the folder a command runs in, and one that cannot load refuses', async () => {
+  const dir = project({ 'secret/a.txt': 'x', 'guard.mjs': "export default step => step.input.command?.includes('secret') ? 'kept away' : null" })
+  const $ = createShell(makeEnv(dir, { guards: [path.join(dir, 'guard.mjs')] }))
+  await assert.rejects($`cat a.txt`.cwd('secret'), /kept away/)
+  assert.equal(await $`echo fine`.text(), 'fine')
+  const broken = createShell(makeEnv(dir, { guards: [path.join(dir, 'gone.mjs')] }))
+  await assert.rejects(broken`echo x`, /could not load/)
+})

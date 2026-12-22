@@ -93,3 +93,13 @@ for (const kind of ['ripgrep', 'node']) {
     })
   })
 }
+
+test('a search says when it could not look where it was told to', async () => {
+  const env = makeEnv(project({ 'a.txt': '<b\r\nword\r\n', 'd/.rc': 'x' }))
+  const search = createSearch(env)
+  assert.deepEqual(await search.grep('x', { path: 'nope', cwd: 'd' }), [])
+  assert.ok(env.current.notes.some(note => /nope does not exist/.test(note)))
+  assert.ok(env.current.notes.some(note => /ignored the option cwd \(for cwd use path\)/.test(note)))
+  assert.deepEqual(await search.glob('**/.rc'), ['d/.rc'])
+  assert.deepEqual((await search.grep(/\<b$/)).map(m => m.line), [1])
+})

@@ -86,7 +86,7 @@ test('2026-07-28 clients: discover, _meta versions, cancellation, background for
   assert.equal(wrong.error.code, -32022)
   assert.ok(wrong.error.data.supported.includes('2025-11-25'))
 
-  const early = await client.request('tools/call', { name: 'run', arguments: { code: "await sleep(2000); 'finished later'" }, _meta: meta })
+  const early = await client.request('tools/call', { name: 'run', arguments: { code: "await sleep(1700); 'finished later'" }, _meta: meta })
   assert.match(early.result.content[0].text, /goes on in the background as job (\d+)/)
   const job = /job (\d+)/.exec(early.result.content[0].text)[1]
   const waited = await client.request('tools/call', { name: 'run', arguments: { code: `await jobs.wait(${job})` }, _meta: meta })

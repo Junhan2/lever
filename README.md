@@ -175,7 +175,7 @@ Paths are relative to the project folder, and commands run there. Every helper i
 
 | Helper | What it does |
 | :- | :- |
-| `` await $`cmd ${x}` `` | Runs a shell command. Interpolated values are quoted. It throws on a non-zero exit. The result is `{stdout, stderr, exitCode, ok}`. Before the command starts, chain `.nothrow()`, `.cwd(dir)`, `.env({...})`, `.timeout(ms)` or `.input(text)`; then `.text()`, `.lines()` or `.json()`. The same settings work as options: `` $({cwd, env, timeout, input})`...` ``. |
+| `` await $`cmd ${x}` `` | Runs a shell command. Interpolated values are quoted. It throws on a non-zero exit. The result is `{stdout, stderr, exitCode, ok}`. Before the command starts, chain `.nothrow()`, `.cwd(dir)`, `.env({...})`, `.timeout(ms)` or `.input(text)`; then `.text()`, `.lines()` or `.json()`. The same settings work as options: `` $({cwd, env, timeout, input})`...` ``. A backslash reaches the shell as you write it (`\.`, `\|`, `\1`), except in `\n`, `\r`, `\t`, `\xNN`, `\uNNNN`, `` \` ``, `\$` and `\\`, which JavaScript reads. |
 | `await read(path, {from, to})` | Reads a file, or a range of its lines. |
 | `await write(path, text or object)` | Writes a file and creates its folders. An object is written as JSON. |
 | `await edit(path, old, new, {all})` | Replaces text. Without `all`, the text must occur exactly once; otherwise it throws with the line numbers or a hint. Text that is given with every line indented more or less than in the file is still found, and the reply says so. Edits of one file that start together run one after another, so all of them land. Also `edit(path, [[old, new], ...])` and `edit(path, text => newText)`. |
@@ -225,6 +225,8 @@ export default function ({ tool, input, cwd }) {
 
 [examples/guards/deny-paths.mjs](examples/guards/deny-paths.mjs) refuses steps that touch `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh` or `.env` files. Load guard modules with `LEVER_GUARDS=/path/a.mjs:/path/b.mjs` or with the `guards` list in the config file.
 
+When a listed guard cannot load, lever refuses every step and says why. When the config file is not valid JSON, lever does not start. A command with `.cwd(dir)` is also shown to guards as `cd dir && command`, so a guard that reads only the command text sees the folder.
+
 ## Compared with Claude Code's built-in Code Mode
 
 Claude Code added an experimental Code Mode in v2.1.323 (November 2026). The facts in the left column come from its [documentation](https://code.claude.com/docs/en/code-mode), read on 2026-11-21. A measurement of the two in the same terminal sessions is under [Measurements](#against-claude-codes-own-code-mode).
@@ -248,6 +250,8 @@ Claude Code added an experimental Code Mode in v2.1.323 (November 2026). The fac
 - There are no permission prompts. An `ask` rule refuses the step.
 - `mcp.<server>` starts a separate copy of a stdio server. The copy does not share the client's connection, sign-in or state, and lever cannot reach HTTP servers.
 - In Claude Code you see one tool call for each run, not one for each step.
+- `edit` changes UTF-8 text only. For other encodings it stops without a change.
+- A process that a command leaves running (`server &`) goes on after the command returns, until the session ends. Its later output is not kept.
 - `import()` of a project file keeps the copy that it loaded first. When the file changed since then, a note says so. To run the new code, start a process (`` $`node file.mjs` ``).
 - Without ripgrep, `.gitignore` support is the usual subset (comments, `!`, anchored and folder-only patterns). `.git/info/exclude` and the global ignore file are not read.
 
