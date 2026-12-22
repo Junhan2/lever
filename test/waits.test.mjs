@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { constants, copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
@@ -46,7 +46,9 @@ describe('waits', { concurrency: true }, () => {
   test('a sleep under claude -p does not wait for the MCP servers of that same claude', { skip }, async () => {
     const dir = project()
     const claude = path.join(dir, 'claude')
-    copyFileSync(process.execPath, claude, constants.COPYFILE_FICLONE)
+    // macOS names a process after the real file, so it needs a clone; a full copy on Linux would hold up the tests beside this one
+    if (process.platform === 'darwin') copyFileSync(process.execPath, claude, constants.COPYFILE_FICLONE)
+    else symlinkSync(process.execPath, claude)
     writeFileSync(path.join(dir, 'agent.cjs'), `const { spawn } = require('node:child_process')
       if (process.platform === 'linux') require('node:fs').writeFileSync('/proc/self/comm', 'claude') // node calls itself MainThread there
       const server = spawn(process.argv[3], ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', detached: true })
