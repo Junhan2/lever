@@ -226,10 +226,12 @@ sub others {
     my $related = grep { $shell{$_->{pid}} } @line;
     my $surely = $related || names_any($pid, $file, \%folder, @args);
     if (!$surely) {
+      # up to the agent; the one this wait runs under is one also when it was started for one task
       my @job;
-      for (@line) { last if is_agent($_) || is_root($_); push @job, $_ }
+      my $agent = 0;
+      for (@line) { last if is_root($_) || ($agent = is_agent($_) || ($mine{$_->{pid}} && $_->{comm} =~ $AGENT)); push @job, $_ }
       # an agent's own helpers (MCP servers) are started by no shell
-      my $by_shell = !(@job < @line && is_agent($line[@job])) || grep { (arguments($_->{pid}))[0] =~ /sh$/ } @job;
+      my $by_shell = !$agent || grep { (arguments($_->{pid}))[0] =~ /sh$/ } @job;
       $surely = $group{$i->{group}};
       $related = $surely || ($i->{start} >= $first - $BEFORE && $by_shell && is_near(scalar folder_of($pid), \%folder, $i->{start} >= $first && $args[0] =~ m{(?:^|/)(?:python|node|ruby|perl|java|php|bun|deno|\w*sh$)}));
     }
