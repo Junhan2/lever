@@ -251,7 +251,9 @@ Claude Code added an experimental Code Mode in v2.1.323 (November 2026). The fac
 - `mcp.<server>` starts a separate copy of a stdio server. The copy does not share the client's connection, sign-in or state, and lever cannot reach HTTP servers.
 - In Claude Code you see one tool call for each run, not one for each step.
 - `edit` changes UTF-8 text only. For other encodings it stops without a change.
-- A process that a command leaves running (`server &`) goes on after the command returns, until the session ends. Its later output is not kept.
+- A process that a command leaves running (`server &`) goes on after the command returns, until the session ends. Its later output is not kept. When its output goes to a file (`server > log 2>&1 &`), lever does not know about it, and it also outlives the session.
+- A value in a nested script (`` $`bash -c "cd ${dir}"` ``) is quoted for the outer shell only. Use `.cwd(dir)`, or pass the value with `.env({...})`.
+- A command is refused when lever cannot tell how the shell will read a value, for example a message with an apostrophe in `` "$(cat <<'EOF' … )" ``. Use `` git commit -m ${message} ``.
 - `import()` of a project file keeps the copy that it loaded first. When the file changed since then, a note says so. To run the new code, start a process (`` $`node file.mjs` ``).
 - Without ripgrep, `.gitignore` support is the usual subset (comments, `!`, anchored and folder-only patterns). `.git/info/exclude` and the global ignore file are not read.
 

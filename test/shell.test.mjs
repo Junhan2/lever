@@ -210,6 +210,7 @@ ${x}
 EOF`]) assert.throws(make, /not certain/)
   assert.equal(await $`cat <<EOF\n${x}\nEOF`.text(), x)
   assert.throws(() => $`cat <<EOF\n${'EOF'}\n${'id'}\nEOF`, /end the here-document/)
+  assert.throws(() => $`cat <<EOF\r\n${x}\nEOF`, /not certain/)
   assert.equal(await $`cat <<< ${x}`.text(), x)
   assert.throws(() => $`echo "$(case a in a) echo b;; esac) ${x}"`, /not certain/)
   assert.equal(await $`printf '%s,' a\\\\ # ${x}`.text(), 'a\\,')
@@ -238,6 +239,14 @@ EOF
 ${'a) b'}
 EOF
 )`, /not certain/)
+  assert.equal(await commit('fix(ui): crash (again)\n\n- see #12').text(), 'fix(ui): crash (again)\n\n- see #12')
+  assert.throws(() => commit('fix (see #1)'), /not certain/)
+  assert.equal(await $`cat <<'EOF'
+RUN a \
+  b
+EOF
+echo x \
+  y`.text(), 'RUN a \\\n  b\nx y')
   assert.throws(() => commit("fix: don't crash\n1) run `echo RAN`"), /git commit -m/)
   assert.throws(() => $`F="/a b/c"; echo "\${F#${'/a b'}/}"`, /not certain/)
   assert.throws(() => $`echo $((1 + ${'$(echo 1)'}))`, /not certain/)

@@ -17,6 +17,7 @@ const LOG_CAP = 1024 * 1024
 const KEEP_HISTORY = 20
 const KEEP_JOBS = 50
 const KEEP_NAMES = 2000
+const FILE_WAIT = 30_000 // the same for file and search calls, which a loop can start without end
 const SHELL_WAIT = 2000 // how long a reply waits for commands the code did not await
 // import('./file.mjs') and `import x from './file.mjs'`: project files, not packages
 const FILE_IMPORTS = /\bimport\s*\(\s*(['"`])(\.{0,2}\/[^'"`]+)\1\s*\)|^[ \t]*import\s[^'"\n]*?(['"])(\.{0,2}\/[^'"]+)\3/gm
@@ -124,7 +125,8 @@ export function createSession(config, events = {}) {
     await turn()
     const waited = new Set()
     const shellLimit = Date.now() + SHELL_WAIT
-    while (run.busy.size && !run.signal.aborted) {
+    const fileLimit = Date.now() + FILE_WAIT
+    while (run.busy.size && !run.signal.aborted && Date.now() < fileLimit) {
       const work = [...run.busy]
       const files = work.filter(each => !each.shell)
       if (files.length === 0 && Date.now() >= shellLimit) break

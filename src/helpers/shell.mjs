@@ -19,7 +19,7 @@ const LEFTOVER_CHECK = 25
 const LEFTOVER_MAX = 40
 
 const ESCAPE = /\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r?\n)|([\s\S]))/y
-const HEREDOC = /<<(-?)[ \t]*(['"]?)(\w[\w.-]*)\2(?=[\s;|&<>()]|\\[nrt])/y
+const HEREDOC = /<<(-?)[ \t]*(['"]?)(\w[\w.-]*)\2(?=[ \t\n;|&<>()]|\\[nt])/y
 const CASE = /\bcase\s[\s\S]*\sin\b/ // its patterns end with a ) that closes nothing
 const TEMPLATE_ESCAPES = { n: '\n', r: '\r', t: '\t', '\\': '\\', '`': '`', $: '$' }
 
@@ -114,7 +114,15 @@ function fillTemplate(parts, insert) {
       if (escape) {
         const [whole, long, four, two, lineEnd, char] = escape
         i += whole.length
-        if (lineEnd) continue
+        if (lineEnd) {
+          // the shell joins the lines itself, or keeps both where it reads no backslashes: a Dockerfile in <<'EOF'
+          escaped = false
+          if (comment || heredoc?.literal) {
+            addPlain('\\')
+            add('\n')
+          } else addPlain(whole)
+          continue
+        }
         const reads = !heredoc && !comment && quoted !== "'" // whether the shell reads backslashes here
         const after = escaped
         escaped = false
@@ -182,6 +190,17 @@ const isEnd = ({ end, tabs }, line) => (tabs ? line.replace(/^\t+/, '') : line) 
 
 const endError = ({ end }) => new Error(`$: a value makes the line ${end}, which would end the here-document early. Use another end word, or .input(text)`)
 
+/** Whether macOS's bash finds the end of a $( ) behind this line of a here-document: no quotes, and brackets in pairs. */
+function isPlainLine(line) {
+  if (/['"`\\]|\$[({]/.test(line) || (/[()]/.test(line) && line.includes('#'))) return false
+  let depth = 0
+  for (const c of line) {
+    if (c === '(') depth++
+    else if (c === ')' && --depth < 0) return false
+  }
+  return depth === 0
+}
+
 /** A value as text that means exactly that value where it lands in the command. Where that cannot be told, it throws:
  * a guess could run part of the value as a command. */
 function placed(value, { quoted, heredoc, comment, line, backtick, nested, dollar, unsure }) {
@@ -198,7 +217,7 @@ function placed(value, { quoted, heredoc, comment, line, backtick, nested, dolla
     if ((line + text).split('\n').slice(0, -1).some(each => isEnd(heredoc, each))) throw endError(heredoc)
     if (SAFE.test(text)) return text
     // macOS's bash reads quotes and brackets of a here-document inside $( ) as if they were outside it
-    if (nested && /['"`()\\]|\$\{/.test(heredoc.body + line + text)) unsure = true
+    if (nested && !(heredoc.body + line + text).split('\n').every(isPlainLine)) unsure = true
     if (heredoc.literal && !unsure) return text
     if (unsure || /(^|[^\\])(\\\\)*(\$\(|`)/m.test(heredoc.body + line) || /(^|[^\\])(\\\\)*\\$/.test(line)) unsure = true
     else return text.replace(/[\\$`]/g, '\\$&')
