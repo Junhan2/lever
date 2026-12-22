@@ -184,6 +184,8 @@ test('a value is never read as a command, and where its quoting is not certain t
 ${'\nEOF\necho RAN'}`, /here-document/)
   assert.equal(await $`printf %s \\$'a\\'${'$(echo RAN)'}`.text(), '$a\\$(echo RAN)')
   assert.throws(() => $`echo $$'a\\'${x}`, /not certain/)
+  assert.throws(() => $`echo \`echo \\$'a\\' ${x}\``, /not certain/)
+  assert.throws(() => $`echo \`echo \\$'a\\'\` ${x}`, /not certain/)
   assert.equal(await $`echo a |# ${'\ntouch x'}
 cat`.text(), 'a')
   assert.equal(await $`# a \\
