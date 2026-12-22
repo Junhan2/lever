@@ -115,12 +115,13 @@ function fillTemplate(parts, insert) {
         const [whole, long, four, two, lineEnd, char] = escape
         i += whole.length
         if (lineEnd) {
-          // the shell joins the lines itself, or keeps both where it reads no backslashes: a Dockerfile in <<'EOF'
-          escaped = false
-          if (comment || heredoc?.literal) {
+          // Both stay where the shell reads no backslashes (a Dockerfile in <<'EOF') or this one is escaped itself.
+          // Elsewhere the shell would join the lines, so they are joined here, and the checks above see one line.
+          if (escaped || comment || quoted === "'" || heredoc?.literal) {
+            escaped = false
             addPlain('\\')
             add('\n')
-          } else addPlain(whole)
+          }
           continue
         }
         const reads = !heredoc && !comment && quoted !== "'" // whether the shell reads backslashes here
