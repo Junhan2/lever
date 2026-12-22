@@ -131,3 +131,24 @@ don't say \"hi\" \d
 EOF
 printf "%s" "\"q\""`.text(), 'don\'t say "hi" \\d\n"q"')
 })
+
+test('a value means itself wherever it lands: in quotes, a here-document, a comment', { skip: process.platform === 'win32' }, async () => {
+  const $ = createShell(makeEnv(project({ 'a b.txt': 'inside' })))
+  const x = `it's "$(echo RAN)" \`echo RAN\` $HOME \\ #`
+  assert.equal(await $`printf '%s' "v ${x}"`.text(), `v ${x}`)
+  assert.equal(await $`printf '%s' 'v ${x}'`.text(), `v ${x}`)
+  assert.equal(await $`printf '%s' $'it\'s ${x}'`.text(), `it's ${x}`)
+  assert.equal(await $`cat <<EOF
+v ${x}
+EOF`.text(), `v ${x}`)
+  assert.equal(await $`cat <<'EOF'
+v ${x}
+EOF`.text(), `v ${x}`)
+  assert.throws(() => $`cat <<EOF
+${'a\nEOF\necho RAN'}
+EOF`, /end the here-document early/)
+  assert.equal(await $`echo ok # don't ${'x\necho RAN'}
+echo ${'$(echo RAN)'}`.text(), 'ok\n$(echo RAN)')
+  assert.equal(await $`echo "$(cat ${'a b.txt'}) $((1<<3)) ${'c d'}"`.text(), 'inside 8 c d')
+  assert.equal(await $`printf '%s,' ${['a b', "c'd"]} ${'#1'}`.text(), "a b,c'd,#1,")
+})

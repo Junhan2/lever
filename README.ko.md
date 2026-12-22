@@ -175,7 +175,7 @@ lever doctor     # 설정을 점검하고 시험 실행을 한 번 함
 
 | 함수 | 하는 일 |
 | :- | :- |
-| `` await $`cmd ${x}` `` | 셸 명령을 실행합니다. 끼워 넣은 값은 따옴표로 감쌉니다. 종료 코드가 0이 아니면 오류를 냅니다. 결과는 `{stdout, stderr, exitCode, ok}` 입니다. 명령이 시작되기 전에 `.nothrow()`, `.cwd(dir)`, `.env({...})`, `.timeout(ms)`, `.input(text)` 를 이어 붙이고, 그 뒤에 `.text()`, `.lines()`, `.json()` 을 붙입니다. 같은 설정을 옵션으로도 줄 수 있습니다: `` $({cwd, env, timeout, input})`...` ``. 백슬래시는 쓴 그대로 셸에 전달됩니다(`\.`, `\|`, `\1`). JavaScript 가 해석하는 `\n`, `\r`, `\t`, `\xNN`, `\uNNNN`, `` \` ``, `\$`, `\\` 만 예외입니다. |
+| `` await $`cmd ${x}` `` | 셸 명령을 실행합니다. 끼워 넣은 값은 따옴표나 here-document 안에서도 글자 그대로 전달됩니다. 종료 코드가 0이 아니면 오류를 냅니다. 결과는 `{stdout, stderr, exitCode, ok}` 입니다. 명령이 시작되기 전에 `.nothrow()`, `.cwd(dir)`, `.env({...})`, `.timeout(ms)`, `.input(text)` 를 이어 붙이고, 그 뒤에 `.text()`, `.lines()`, `.json()` 을 붙입니다. 같은 설정을 옵션으로도 줄 수 있습니다: `` $({cwd, env, timeout, input})`...` ``. 백슬래시는 쓴 그대로 셸에 전달됩니다(`\.`, `\|`, `\1`). JavaScript 가 해석하는 `\n`, `\r`, `\t`, `\xNN`, `\uNNNN`, `` \` ``, `\$`, `\\` 만 예외입니다. |
 | `await read(path, {from, to})` | 파일이나 그 일부 줄을 읽습니다. |
 | `await write(path, 글이나 객체)` | 파일을 쓰고 폴더도 만듭니다. 객체는 JSON 으로 씁니다. |
 | `await edit(path, old, new, {all})` | 글을 바꿉니다. `all` 이 없으면 찾는 글이 정확히 한 번 있어야 하고, 아니면 줄 번호나 힌트와 함께 오류를 냅니다. 모든 줄이 파일보다 더 또는 덜 들여쓰여 들어온 글도 찾아서 바꾸고, 그랬다고 답에 적습니다. 같은 파일을 한꺼번에 고쳐도 차례대로 실행되어 모두 반영됩니다. `edit(path, [[old, new], ...])`, `edit(path, text => newText)` 도 됩니다. |
