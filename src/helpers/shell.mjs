@@ -130,7 +130,8 @@ function fillTemplate(parts, insert) {
         continue
       }
       // no last line, and not arithmetic: the shell may take the rest as the here-document
-      if (doc && !/\(\([^)]*$/.test(out)) unsure = true
+      const inside = outer.at(-1)
+      if (doc && !(inside?.by === '(' && inside.depth > 0 && out.startsWith('((', inside.start))) unsure = true
       add(c, raw[i + 1])
       i++
     }
@@ -166,8 +167,8 @@ function placed(value, { quoted, heredoc, comment, line, backtick, unsure }) {
   if (comment) return text.replace(/[^\w@%+=:,./-]+/g, ' ')
   if (heredoc) {
     if ((line + text).split('\n').slice(0, -1).some(each => isEnd(heredoc, each))) throw endError(heredoc)
-    if (heredoc.literal || SAFE.test(text)) return text
-    if (/(^|[^\\])(\\\\)*(\$\(|`)/m.test(heredoc.body + line) || /(^|[^\\])(\\\\)*\\$/.test(line)) unsure = true
+    if (SAFE.test(text) || (heredoc.literal && !unsure)) return text
+    if (unsure || /(^|[^\\])(\\\\)*(\$\(|`)/m.test(heredoc.body + line) || /(^|[^\\])(\\\\)*\\$/.test(line)) unsure = true
     else return text.replace(/[\\$`]/g, '\\$&')
   }
   if (SAFE.test(text)) return quoted ? text : plain
