@@ -196,6 +196,18 @@ EOF`, /not certain/)
   assert.throws(() => $`cat <${$.raw('<EOF')}
 ${x}
 EOF`, /not certain/)
+  for (const make of [() => $`cat <<"${'EOF'}"
+${x}
+EOF`, () => $`cat <<\EOF
+${x}
+EOF`, () => $`cat <<"END OF"
+${x}
+END OF`, () => $`cat ${$.raw('<')}<EOF
+${x}
+EOF`, () => $`cat <<EO${'F'}
+EO
+${x}
+EOF`]) assert.throws(make, /not certain/)
   assert.equal(await $`cat <<< ${x}`.text(), x)
   assert.throws(() => $`echo "$(case a in a) echo b;; esac) ${x}"`, /not certain/)
   assert.equal(await $`printf '%s,' a\\\\ # ${x}`.text(), 'a\\,')

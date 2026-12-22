@@ -19,7 +19,7 @@ const LEFTOVER_CHECK = 25
 const LEFTOVER_MAX = 40
 
 const ESCAPE = /\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r?\n)|([\s\S]))/y
-const HEREDOC = /<<(-?)[ \t]*(['"]?)(\w[\w.-]*)\2/y
+const HEREDOC = /<<(-?)[ \t]*(['"]?)(\w[\w.-]*)\2(?=[\s;|&<>()])/y
 const CASE = /\bcase\s[\s\S]*\sin\b/ // its patterns end with a ) that closes nothing
 const TEMPLATE_ESCAPES = { n: '\n', r: '\r', t: '\t', '\\': '\\', '`': '`', $: '$' }
 
@@ -81,6 +81,8 @@ function fillTemplate(parts, insert) {
     } else if (c === '`') top?.by === '`' ? leave() : enter('`')
     else if (c === '$' && (following === '(' || following === '{')) enter(following)
     else if ((c === '<' || c === '>') && quoted === null && following === '(') enter('(')
+    // a here-document that was not read as one below (its end word is a value, or is missing): what follows may be its text
+    else if (c === '<' && quoted === null && following !== '<' && /(^|[^<])<$/.test(before) && !outer.some(isArithmetic)) unsure = true
     else if (c === '}' && top?.by === '{' && quoted === top.quoted) leave()
     else if (quoted === '"') {
       if (c === '"') quoted = null
@@ -139,13 +141,10 @@ function fillTemplate(parts, insert) {
         i += start[0].length
         continue
       }
-      // no last line, and not arithmetic: the shell may take the rest as the here-document
-      if (doc && !outer.some(isArithmetic)) unsure = true
       add(c, raw[i + 1])
       i++
     }
     if (index < parts.length - 1) {
-      const before = out
       const { text, raw } = insert(index, { quoted, heredoc, comment, line, backtick: outer.some(each => each.by === '`'), nested: outer.length > 0, dollar: /(^|[^\\])(\\\\)*\$$/.test(out), unsure: unsure || escaped || outer.some(each => (each.by === '{' && each.quoted) || isArithmetic(each) || hasCase(each)) })
       if (raw) {
         // shell syntax, so its quotes count for the values after it
@@ -155,11 +154,8 @@ function fillTemplate(parts, insert) {
             addPlain(text[at])
           } else add(text[at], text[at + 1])
         }
-        if ((before.slice(-1) + text).includes('<<')) unsure = true // a here-document in it is not followed
+        return
       }
-      // nor one whose end word is a value
-      if (!heredoc && !comment && !quoted && /(^|[^<])<<-?[ \t]*['"]?[\w.-]*$/.test(before)) unsure = true
-      if (raw) return
       out += text
       escaped = false
       if (heredoc) {
