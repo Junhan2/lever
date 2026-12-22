@@ -154,8 +154,49 @@ lever doctor     # 설정을 점검하고 시험 실행을 한 번 함
 - 다른 MCP 클라이언트에는 명령이 `lever`(인자 없음)인 stdio 서버를 추가하면 됩니다.
 - 소스에서 설치: `git clone https://github.com/Junhan2/lever && cd lever && node bin/lever.mjs install`
 - 지우기: `lever uninstall`
+- `lever waits on` 을 켜면 Claude Code 의 Bash 명령에 든 `sleep` 도 일찍 끝납니다. [기다리기](#기다리기)를 보세요.
 
 설치한 뒤 새 세션을 여세요. Claude Code 에서는 `/mcp` 목록에 `lever` 가 보입니다.
+
+## 기다리기
+
+한 개발자의 26일 치 세션(442개, 셸 명령 40,522개)에서 명령 시간의 절반이 기다림이었습니다. 105시간 중 52시간이 `sleep 290; tail build.log` 나 10초마다 로그를 들여다보는 루프였습니다. 확인할 수 있는 기다림의 45%는 로그의 마지막 줄이 나온 뒤에도 계속됐습니다.
+
+lever 는 더 기다릴 것이 없으면 기다림을 끝냅니다. 방법은 두 가지입니다.
+
+**무엇을 기다리는지 아는 `sleep`.** lever 의 명령에서, 그리고 `lever waits on` 을 켠 뒤에는 Claude Code 의 Bash 도구에서도 `sleep` 이 자기가 들어 있는 명령을 읽습니다. 뒤에 파일을 보는 일만 남아 있으면 그 파일을 쓰는 프로세스를 찾습니다. 이제 아무도 그 파일을 쓸 수 없으면 5분 뒤의 답은 지금의 답과 같으므로 바로 돌아옵니다.
+
+```
+$ sleep 290; tail -2 build.log
+sleep: back after 41.3 of 290 s: what wrote build.log has ended
+ld: symbol(s) not found for architecture arm64
+```
+
+모델이 새로 배울 것은 없습니다. 횟수가 정해진 루프는 곧바로 다 돌고, 절대 성공할 수 없는 끝없는 루프(`until grep -q done build.log; do sleep 5; done`)는 명령 전체가 파일을 보는 일뿐일 때, 30초 뒤에 이유를 알리고 멈춥니다.
+
+**`until()`, 답을 기다리는 질문.** 질문이 들여다본 파일이 바뀔 때 다시 묻고, 답이 "예"가 되면 돌아옵니다. 영원히 "예"가 될 수 없으면 그 즉시 알리고 로그의 끝을 보여 줍니다.
+
+```js
+await $`(npm test; echo exit $?) > test.log 2>&1 &`
+const [line] = await until(() => grep(/^exit/, 'test.log'))
+```
+
+Claude Code(Haiku)에게 다른 사람이 시작한 빌드를 기다리게 했습니다. 빌드는 40초 만에, 찾으라고 한 줄을 남기지 않고 죽었습니다. 다섯 번씩 돌렸고 열 번 모두 답은 맞았습니다.
+
+| | 답이 나올 때까지 (초) |
+| :- | :- |
+| 이전 | 43, 43, 49, 462, 569 |
+| `lever waits on` | 45, 48, 49, 51, 52 |
+
+이 버전을 만드는 동안 같은 시험을 세 차례 했습니다. 이전에는 15번 중 8번이 7분을 넘겼고, 켠 뒤에는 15번 중 한 번도 없었습니다. 빌드가 성공하고 모델이 좋은 루프로 기다리는 경우에는 차이가 없습니다.
+
+일찍 돌아오는 것은 다음이 모두 맞을 때뿐입니다. 파일을 쓰는 프로세스를 직접 봤고, 그 프로세스와 그 위의 스크립트가 끝났고, 이 셸이 시작한 다른 것도, 작업 직전부터 같은 폴더(또는 그 위나 아래 폴더)에서 셸이 시작한 것도 남아 있지 않고, 명령줄이나 스크립트에 그 파일 이름이 나오는 프로세스도 없습니다. 파일을 보기만 하는 것은 세지 않습니다. 그 밖에는 시킨 만큼 잡니다. `node bench/waits-soak.mjs` 는 열아홉 가지 모양의 무작위 작업을 돌려, 일찍 돌아온 순간의 파일과 끝난 뒤의 파일을 비교합니다.
+
+- 다른 사용자, 컨테이너, 다른 컴퓨터의 작업은 볼 수 없고, 샌드박스 안에서는 아무것도 볼 수 없습니다. 이때는 끝까지 잡니다. 비슷한 때에 같은 폴더에서 시작한 서버가 돌고 있을 때도 그렇습니다. `until()` 은 이때도 답하고, 그 서버의 이름을 알려 줍니다.
+- 누군가 나중에 작업을 다시 시작할지는 알 수 없습니다.
+- 작업보다 훨씬 전부터 돌던 프로그램(빌드 데몬)이나 다른 폴더에서 도는 프로그램이 나중에 그 파일을 쓰는데, 파일 이름이 어디에도 드러나지 않으면 알 수 없습니다. 이때는 너무 짧게 잔 것처럼 일찍 들여다볼 수 있습니다.
+- macOS 나 Linux, 그리고 `/usr/bin/perl` 이 필요합니다. 없으면 시스템의 `sleep` 을 씁니다.
+- `lever waits` 는 켜져 있는지와 아낀 시간을 보여 줍니다. `lever waits off` 로 끕니다. `LEVER_WAITS=off` 는 lever 자신의 명령에서 끕니다.
 
 ## 모델이 받는 도구
 
@@ -182,11 +223,12 @@ lever doctor     # 설정을 점검하고 시험 실행을 한 번 함
 | `await exists(path)`, `await ls(dir)` | 경로가 있는지 보고, 폴더를 나열합니다. `await` 없는 `exists` 는 promise 라서 조건에서 항상 참이 됩니다. 그런 호출은 답에서 알려 줍니다. |
 | `await glob('src/**/*.ts')` | 파일 목록을 정렬해 돌려줍니다. 숨김 이름, `node_modules`, `.gitignore` 에 적힌 것은 건너뜁니다. ripgrep 이 있든 없든 같습니다. |
 | `await grep(/re/i 또는 'text', {path, glob, context, files, count, max})` | ripgrep 으로(없으면 Node 로) 찾습니다. `[{file, line, text}]` 를 돌려주고 `file:line:text` 줄로 찍습니다. `{files: true}` 는 경로를, `{count: true}` 는 개수를 돌려줍니다. JavaScript 만 아는 패턴(lookbehind, 역참조)은 같은 파일들을 Node 로 찾습니다. 정규식이 아닌 문자열은 글자 그대로 찾습니다. |
+| `await until(() => 질문)`, `await until('job.log')` | 질문의 답이 나올 때까지, 또는 아무도 그 파일을 쓰지 않을 때까지 기다립니다. [기다리기](#기다리기)를 보세요. |
 | `undo()` | 가장 최근에 파일을 바꾼 실행이 쓴 파일들을 되돌립니다. |
 | `state` | 실행 사이에 유지되는 객체입니다. 변수는 유지되지 않습니다. 실행마다 범위가 따로입니다. |
 | `jobs.list()`, `jobs.wait(id)`, `jobs.cancel(id)` | 백그라운드 작업. |
 | `mcp.<서버>.<도구>(args)` | 코드 안에서 다른 MCP 서버를 부릅니다. Claude Code 설정, `.mcp.json`, lever 설정에 있는 stdio 서버가 대상입니다. `mcp.servers()`, `mcp.tools(이름)` 로 목록을 봅니다. |
-| `help(주제)` | `shell`, `files`, `search`, `mcp`, `jobs`, `output` 의 자세한 설명. |
+| `help(주제)` | `shell`, `files`, `search`, `mcp`, `jobs`, `waits`, `output` 의 자세한 설명. |
 
 Node 의 모듈(`import`, `require`)도 쓸 수 있지만 lever 의 검사를 거치지 않습니다. [안전](#안전)을 보세요.
 
@@ -270,6 +312,7 @@ Claude Code 는 v2.1.323(2026년 11월)에서 실험 기능 Code Mode 를 넣었
 | `LEVER_HOOKS` | `hooks` | `auto` | 권한 규칙과 hook: `on`, `off`, `auto`(Claude Code 아래서 켜짐) |
 | `LEVER_GUARDS` | `guards` | 없음 | 가드 모듈, `:` 로 구분 |
 | `LEVER_SHELL` | `shell` | `bash`, 없으면 `sh` | `$` 가 쓰는 셸 |
+| `LEVER_WAITS` | `waits` | `on` | `off`: lever 의 명령에서 시스템의 `sleep` 을 씁니다 |
 | `LEVER_SPILL_DIR` | `spillDir` | `<tmp>/lever-<uid>` | 긴 답을 저장하는 곳 |
 | `LEVER_MCP_IMPORT` | `mcpImport` | `claude:project` | `mcp` 에 넣을 서버 목록: `claude`(Claude Code 설정), `project`(`.mcp.json`) |
 | | `mcpServers` | 없음 | 더 쓸 MCP 서버, `.mcp.json` 형식 |
@@ -284,6 +327,7 @@ Claude Code 는 v2.1.323(2026년 11월)에서 실험 기능 Code Mode 를 넣었
 | `lever` | stdin·stdout 으로 MCP 서버를 시작합니다. 클라이언트가 이것을 실행합니다 |
 | `lever run -e 'code'`, `lever run file.js`, `lever run -` | 지금 폴더에서 코드를 한 번 실행하고 답을 찍습니다 |
 | `lever install`, `lever uninstall` | Claude Code 와 Codex 에 lever 를 등록하거나 뺍니다(`--claude`, `--codex`, `--scope`, `--force`, `--dry-run`) |
+| `lever waits`, `lever waits on`, `lever waits off` | Claude Code 의 Bash 명령에서 `sleep` 이 일찍 끝나게 하는 기능을 보여 주거나, 켜거나, 끕니다. `settings.json` 의 `SessionStart` hook 하나입니다 |
 | `lever doctor` | Node, ripgrep, hook, 가드 모듈, MCP 서버, 등록 상태를 점검하고 시험 실행을 한 번 합니다 |
 
 ## 개발
@@ -291,6 +335,7 @@ Claude Code 는 v2.1.323(2026년 11월)에서 실험 기능 Code Mode 를 넣었
 ```sh
 npm test                       # 단위 시험과 stdio 시험
 npm run edge                   # 실제 서버에 엣지케이스 67개를 돌림. 모델 없음
+node bench/waits-soak.mjs      # 무작위 작업과 기다림. 파일이 완성되기 전에 돌아오는 sleep 이 없어야 합니다
 node bench/shell-fuzz.mjs      # 무작위 셸 문법에 악성 값을 넣는 검사. 하나도 실행되면 안 됩니다
 npm run bench                  # 모델 없이 재는 측정
 npm run stress -- --model haiku --repeats 3    # 실제 Claude Code 로 여러 단계 과제 11개를 잼. 본인 Claude Code 계정을 씀

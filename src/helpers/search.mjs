@@ -204,6 +204,7 @@ export function createSearch(env) {
     if (options.cwd && !path.isAbsolute(full)) full = toSlash(path.join(options.cwd, full))
     full = stripDot(path.posix.normalize(full))
     const root = globRoot(full)
+    run.looked?.set(absolute(root || '.'), 'folder')
     await check(run, 'Glob', { pattern: full, path: absolute(root || '.') }, full)
     const started = Date.now()
     let files = []
@@ -261,6 +262,7 @@ export function createSearch(env) {
       if (after) input['-A'] = after
       if (options.multiline) input.multiline = true
       await check(run, 'Grep', input, `${pattern} in ${target}`)
+      if (run.looked) run.looked.set(input.path, statSync(input.path, { throwIfNoEntry: false })?.isDirectory() ? 'folder' : 'file')
     }
     noteMissing(run, 'grep', targets)
     const started = Date.now()

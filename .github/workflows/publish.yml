@@ -55,6 +55,8 @@ jobs:
       - run: npm run edge
       - name: No value runs as a command in random shell syntax
         run: node bench/shell-fuzz.mjs 1 30
+      - name: No sleep comes back before its file is final
+        run: node bench/waits-soak.mjs 1 60
       - name: Pack
         run: |
           mkdir -p "$GITHUB_WORKSPACE/tarballs"

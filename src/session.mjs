@@ -12,6 +12,7 @@ import { createGuard } from './guard.mjs'
 import { createFiles, fingerprint } from './helpers/files.mjs'
 import { createSearch } from './helpers/search.mjs'
 import { CHAIN, createShell } from './helpers/shell.mjs'
+import { canWatch, createUntil, WAITS_DIR } from './helpers/until.mjs'
 
 const LOG_CAP = 1024 * 1024
 const KEEP_HISTORY = 20
@@ -31,7 +32,7 @@ class RunStopped extends Error {
   }
 }
 
-/** events: { onChild(pid, added), onStep(runId, step), mcp(env) → mcp object } */
+/** events: { onChild(pid, added), onStep(runId, step), onWait(runId, waiting), mcp(env) → mcp object } */
 export function createSession(config, events = {}) {
   const als = new AsyncLocalStorage()
   const runs = new Map()
@@ -51,7 +52,7 @@ export function createSession(config, events = {}) {
       logsDropped: 0,
       steps: [],
       notes: [],
-      busy: new Set(), // helper calls still working: { label(), shell, done }
+      busy: new Set(), // helper calls still working: { label(), long, waits, done }
       loose: new Set(), // helper calls whose result nobody has awaited yet (see exists)
       journal: new Map(),
       bytesIn: 0,
@@ -73,6 +74,10 @@ export function createSession(config, events = {}) {
   }
 
   const outside = newRun('0') // for helpers called after their run has been forgotten
+  const alive = run => {
+    if (run.signal.aborted) throw new RunStopped(`run ${run.id} was stopped (${run.signal.reason ?? 'stopped'})`)
+    return run
+  }
   const env = {
     projectDir: config.projectDir,
     guard: createGuard({ projectDir: config.projectDir, hooks: config.hooks, guards: config.guards }),
@@ -80,21 +85,27 @@ export function createSession(config, events = {}) {
     spillDir: config.spillDir,
     history,
     onChild: events.onChild,
-    run() {
-      const run = als.getStore() ?? outside
-      if (run.signal.aborted) throw new RunStopped(`run ${run.id} was stopped (${run.signal.reason ?? 'stopped'})`)
-      return run
-    },
+    waits: config.waits !== 'off' && canWatch ? WAITS_DIR : null,
+    run: () => alive(als.getStore() ?? outside),
   }
 
   const $ = createShell(env)
   const files = createFiles(env)
   const search = createSearch(env)
+  const until = createUntil({
+    als,
+    files,
+    run: env.run,
+    onChild: events.onChild,
+    onWait: (run, waiting) => events.onWait?.(run.id, waiting),
+    timeoutMs: config.timeoutMs,
+    check: alive,
+  })
   const mcp = events.mcp?.({
     ...env,
     /** Counts a call as work of its run. Like a command, it may go on for long, so a reply waits for it only shortly. */
     track(run, label, done) {
-      const work = { label: () => label, shell: true, done }
+      const work = { label: () => label, long: true, done }
       run.busy.add(work)
       const end = () => run.busy.delete(work)
       done.then(end, end)
@@ -102,10 +113,10 @@ export function createSession(config, events = {}) {
   })
 
   /** A helper whose calls count as work of their run until they end. */
-  const tracked = (name, fn) => async (...args) => {
+  const tracked = (name, fn, kind = {}) => async (...args) => {
     const run = als.getStore() ?? outside
     const promise = fn(...args)
-    const work = { label: () => `${name} ${short(args[0]?.file ?? args[0]?.path ?? args[0] ?? '', 40)}`.trim(), shell: false, done: promise }
+    const work = { label: () => `${name} ${short(args[0]?.file ?? args[0]?.path ?? args[0] ?? '', 40)}`.trim(), done: promise, ...kind }
     run.busy.add(work)
     // awaited here, not chained: the error keeps the line of the call, and one that nobody handles is still reported
     try {
@@ -113,7 +124,7 @@ export function createSession(config, events = {}) {
     } finally {
       run.busy.delete(work)
       // once all its file work is done: a file still being written has no last content yet
-      if (run.replied && ![...run.busy].some(each => !each.shell)) rememberLate(run)
+      if (run.replied && ![...run.busy].some(each => !each.long)) rememberLate(run)
     }
   }
 
@@ -128,7 +139,7 @@ export function createSession(config, events = {}) {
     const fileLimit = Date.now() + FILE_WAIT
     while (run.busy.size && !run.signal.aborted && Date.now() < fileLimit) {
       const work = [...run.busy]
-      const files = work.filter(each => !each.shell)
+      const files = work.filter(each => !each.long)
       if (files.length === 0 && Date.now() >= shellLimit) break
       for (const each of work) waited.add(each.label())
       let timer
@@ -237,6 +248,7 @@ export function createSession(config, events = {}) {
     undo: tracked('undo', files.undo),
     glob: tracked('glob', search.glob),
     grep: tracked('grep', search.grep),
+    until: tracked('until', until, { long: true, waits: true }),
     mcp,
     jobs,
     state: {},

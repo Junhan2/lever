@@ -305,6 +305,7 @@ export function createMcp(env, config) {
   async function call(server, tool, args = {}) {
     const run = env.run()
     const label = `${server}.${tool}`
+    run.looked?.set(label, 'call')
     const verdict = await checkStep(env, run, `mcp__${server}__${tool}`, args, label, { kind: 'mcp', name: label })
     const input = verdict.input ?? args
     const started = Date.now()

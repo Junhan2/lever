@@ -1,0 +1,7 @@
+#!/bin/sh
+# A SessionStart hook for Claude Code (`lever waits on` adds it): puts this folder first on PATH for the Bash commands of
+# the session, so their sleep is the one beside this file. Claude Code runs what is in CLAUDE_ENV_FILE before each command.
+here=$(cd "$(dirname "$0")" && pwd)
+[ -n "$CLAUDE_ENV_FILE" ] && [ -x /usr/bin/perl ] && [ -x "$here/sleep" ] || exit 0
+grep -qsF "$here" "$CLAUDE_ENV_FILE" && exit 0
+printf 'case ":$PATH:" in *":%s:"*) ;; *) export PATH="%s:$PATH" ;; esac\n' "$here" "$here" >> "$CLAUDE_ENV_FILE"

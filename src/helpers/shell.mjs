@@ -381,9 +381,10 @@ function makeResult(command, fields) {
   return result
 }
 
-/** env: { projectDir, guard, run(), shell, onChild(pid, added) } */
+/** env: { projectDir, guard, run(), shell, onChild(pid, added), waits (a folder to put first on PATH) } */
 export function createShell(env) {
   const shell = pickShell(env.shell)
+  let hinted = false // once a session
 
   async function execute(command, options, run) {
     const started = Date.now()
@@ -407,7 +408,7 @@ export function createShell(env) {
       try {
         child = spawn(shell.file, shell.args(finalCommand), {
           cwd,
-          env: { ...process.env, ...options.env },
+          env: { ...process.env, ...(env.waits ? { PATH: `${env.waits}${path.delimiter}${process.env.PATH ?? ''}` } : {}), ...options.env },
           stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
           detached: process.platform !== 'win32',
           windowsHide: true,
@@ -495,6 +496,10 @@ export function createShell(env) {
     })
     run.step({ kind: 'sh', label: finalCommand, ok: result.ok, quiet: Boolean(options.nothrow), detail: result.signal ?? String(result.exitCode), ms: result.ms })
     const response = { stdout: result.stdout.slice(0, 100_000), stderr: result.stderr.slice(0, 100_000), interrupted: Boolean(result.signal), isImage: false }
+    if (env.waits && !hinted && /\bsleep\s+\d{2}|\bsleep\b[^\n;]*[;\n]\s*done\b/.test(finalCommand)) {
+      hinted = true
+      run.note(["to wait for something, until(() => grep(/done/, 'job.log')) answers when it is true, or when it never can be: help('waits')"])
+    }
     run.note(await env.guard.after('Bash', { command: finalCommand }, response, cwd))
     return { result }
   }
@@ -506,13 +511,14 @@ export function createShell(env) {
       this.run = env.run()
       this.started = null
       noteUnknown(this.run, '$', this.options, OPTIONS)
+      this.run.looked?.set(command, 'command')
       queueMicrotask(() => this.start())
     }
 
     start() {
       if (!this.started) {
         this.started = execute(this.command, this.options, this.run)
-        const work = { label: () => `$ ${short(this.command, 40)}`, shell: true, done: this.started }
+        const work = { label: () => `$ ${short(this.command, 40)}`, long: true, done: this.started }
         this.run.busy.add(work)
         const end = () => this.run.busy.delete(work)
         this.started.then(end, end)

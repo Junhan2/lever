@@ -57,6 +57,13 @@ Call run with {"background": true} to start one on purpose.
 jobs.list() → [{id, status, seconds, last}] · await jobs.wait(id, ms) → the job's reply, or a still-running note
   (by default it waits as long as the client allows one call, else 30 s)
 jobs.cancel(id) stops it and what it started. A run stops after 10 minutes (background: 2 hours) unless {"timeout": seconds} says otherwise.`,
+  waits: `await until(() => grep(/exit \\d/, 'job.log')) waits for an answer instead of for time. The question is any code; it is asked again when a file it looked at changes, and until returns its value once that is truthy (an empty list or a failed command counts as no). An error such as a missing file or a refused connection means "not yet".
+When what writes those files has ended and the answer is still no, until throws at once and shows the end of the file: it can never be true.
+await until('job.log') → the text of the file once nothing writes it any more.
+until(() => $\`curl -sf localhost:3000\`) also works: what cannot be watched is asked again at growing intervals.
+{timeout: ms} is its limit. Without one it is the run's limit, which stands still while a job is seen writing the file. One call can wait for up to 2 hours: do not poll.
+Start the job so that it goes on by itself: await $\`(npm test; echo exit $?) > job.log 2>&1 &\`
+A sleep in a command (\`sleep 60; tail job.log\`) also ends early, when what was writing the files it looks at next has ended.`,
   output: `The reply is: console output, then the returned value, then a summary line (steps, bytes read and returned, time),
 failed or refused steps, changed files, and notes from hooks.
 Strings print as they are. An object prints its one-line values as key: value lines, then each value of several lines under a "==> key <==" line, exactly as it is, so file text can go back into edit() unchanged. Arrays of objects print one JSON per line.

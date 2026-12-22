@@ -17,7 +17,7 @@ import { createRules } from './rules.mjs'
 const SESSION_ID = `lever-${process.pid}`
 
 /** Claude Code's settings folder. */
-const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+export const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
 
 /** User, project, local and managed settings, in that order. */
 export function settingsFiles(projectDir) {

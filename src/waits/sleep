@@ -1,0 +1,10 @@
+#!/bin/sh
+# In place of /bin/sleep in an agent's shell: a sleep that ends when nothing is left to wait for (see still.pl). Short
+# sleeps, and any system without perl, get the real one.
+case $#$1 in
+  1*[!0-9.smhd]*) exec /bin/sleep "$@" ;;
+  1*[smhd]) ;;
+  10 | 11 | 10.* | 1.* | 11.*) exec /bin/sleep "$@" ;;
+esac
+[ -x /usr/bin/perl ] || exec /bin/sleep "$@"
+PERL5OPT= PERL5LIB= PERL_BADLANG=0 exec /usr/bin/perl "${0%/*}/still.pl" "$@"
