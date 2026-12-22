@@ -145,6 +145,7 @@ function fillTemplate(parts, insert) {
       i++
     }
     if (index < parts.length - 1) {
+      const before = out
       const { text, raw } = insert(index, { quoted, heredoc, comment, line, backtick: outer.some(each => each.by === '`'), nested: outer.length > 0, dollar: /(^|[^\\])(\\\\)*\$$/.test(out), unsure: unsure || escaped || outer.some(each => (each.by === '{' && each.quoted) || isArithmetic(each) || hasCase(each)) })
       if (raw) {
         // shell syntax, so its quotes count for the values after it
@@ -154,9 +155,11 @@ function fillTemplate(parts, insert) {
             addPlain(text[at])
           } else add(text[at], text[at + 1])
         }
-        if (text.includes('<<')) unsure = true // a here-document in it is not followed
-        return
+        if ((before.slice(-1) + text).includes('<<')) unsure = true // a here-document in it is not followed
       }
+      // nor one whose end word is a value
+      if (!heredoc && !comment && !quoted && /(^|[^<])<<-?[ \t]*['"]?[\w.-]*$/.test(before)) unsure = true
+      if (raw) return
       out += text
       escaped = false
       if (heredoc) {

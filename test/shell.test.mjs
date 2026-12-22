@@ -190,6 +190,13 @@ EOF`, () => $`echo \`echo ${x}\``, () => $`echo \`cat <<'EOF'
 ${x}
 EOF
 \``]) assert.throws(make, /not certain/)
+  assert.throws(() => $`cat <<${'EOF'}
+${x}
+EOF`, /not certain/)
+  assert.throws(() => $`cat <${$.raw('<EOF')}
+${x}
+EOF`, /not certain/)
+  assert.equal(await $`cat <<< ${x}`.text(), x)
   assert.throws(() => $`echo "$(case a in a) echo b;; esac) ${x}"`, /not certain/)
   assert.equal(await $`printf '%s,' a\\\\ # ${x}`.text(), 'a\\,')
   assert.equal(await $`echo $((1<<n)) ${x} \`echo ${'a b'}\``.env({ n: '2' }).text(), `4 ${x} a b`)
