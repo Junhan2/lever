@@ -180,7 +180,7 @@ test('a value is never read as a command, and where its quoting is not certain t
   assert.throws(() => $`cat <<EOF
 $(printf %s ${x})
 EOF`, /not certain/)
-  for (const make of [() => $`echo "\\${x}"`, () => $`echo \\${x}`, () => $`cat <<EOF
+  for (const make of [() => $`echo "\\${x}"`, () => $`echo \\${x}`, () => $`echo "\\${''}" ${x}`, () => $`cat <<EOF
 \\${x}
 EOF`, () => $`cat <<EOF
 ${x}

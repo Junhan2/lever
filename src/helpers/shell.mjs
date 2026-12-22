@@ -170,9 +170,10 @@ function placed(value, { quoted, heredoc, comment, line, backtick, unsure }) {
     if (/(^|[^\\])(\\\\)*(\$\(|`)/m.test(heredoc.body + line) || /(^|[^\\])(\\\\)*\\$/.test(line)) unsure = true
     else return text.replace(/[\\$`]/g, '\\$&')
   }
-  if (text === '' || SAFE.test(text)) return quoted ? text : plain
+  if (SAFE.test(text)) return quoted ? text : plain
   if (unsure) throw new Error('$: this value stands right after a backslash, in ` `, in a here-document without its last line, or in $( ) with a case statement or inside a here-document, where its quoting is not certain. Run the inner command on its own first, or pass the value with .env({ NAME: value }) and write "$NAME"')
   if (!quoted) return plain
+  if (text === '') return text
   // the open quote is closed, the value stands in its own, and the quote opens again
   return `${quoted.at(-1)}${quote(text)}${quoted}`
 }
