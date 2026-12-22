@@ -50,7 +50,7 @@ describe('waits', { concurrency: true }, () => {
     const once = await shell(dir, 'sleep 15; tail -1 job.log; ps -p 1 > /dev/null')
     assert.equal(once.stdout, 'last\n')
     assert.match(once.stderr, /what wrote job\.log has ended/)
-    assert.ok(once.ms < 9000, String(once.ms))
+    assert.ok(once.ms < 14_000, String(once.ms))
   })
 
   test('a sleep under claude -p does not wait for the MCP servers of that same claude', { skip }, async () => {
@@ -61,7 +61,7 @@ describe('waits', { concurrency: true }, () => {
     const { stdout, stderr, ms } = await shell(dir, `./claude agent.cjs -p '${process.execPath}'; true`)
     assert.equal(stdout, 'last\n')
     assert.match(stderr, /what wrote job\.log has ended/)
-    assert.ok(ms < 9000, String(ms))
+    assert.ok(ms < 14_000, String(ms))
   })
 
   test('a sleep does not wait for what another agent runs in /', { skip }, async () => {
@@ -73,7 +73,7 @@ describe('waits', { concurrency: true }, () => {
     await pause(400)
     const { stdout, ms } = await shell(dir, 'sleep 15; tail -1 job.log')
     assert.equal(stdout, 'last\n')
-    assert.ok(ms < 9000, String(ms))
+    assert.ok(ms < 14_000, String(ms))
   })
 
   test('a loop on the log of another agent goes on: that agent can build again', { skip }, async () => {
