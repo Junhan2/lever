@@ -51,6 +51,8 @@ function fillTemplate(parts, insert) {
   let line = '' // of the here-document
   let valued = false // a value is part of that line
   let out = ''
+  let plainEnd = -1 // where the last escaped character or word ends
+  let earlierEnd = -1 // the same before that one
 
   const endLine = () => {
     if (!heredoc.literal && isEscaped(line, line.length)) unsure = true // the shell joins this line and the next
@@ -74,6 +76,13 @@ function fillTemplate(parts, insert) {
     soft = false
   }
   const isArithmetic = each => each.by === '(' && out.startsWith('((', each.start)
+  /** Whether one more < makes a here-document operator: two of them, not the three of <<<. */
+  const isHeredoc = before => {
+    let from = before.length
+    while (from > Math.max(plainEnd, 0) && before[from - 1] === '<') from--
+    const count = before.length - from + 1
+    return count === 2 || count > 3
+  }
   /** Adds one character that no backslash escapes, and moves the state over it. */
   const add = (c, following) => {
     const before = out
@@ -85,19 +94,27 @@ function fillTemplate(parts, insert) {
       comment = false
     }
     if (quoted === "'" || quoted === "$'") {
+      if (c === '`' && outer.some(each => each.by === '`')) unsure = true // it ends the ` ` there, quotes or not
       if (c === "'") quoted = null
     } else if (c === '`') top?.by === '`' ? leave() : enter('`')
     else if (c === '$' && (following === '(' || following === '{')) enter(following)
     else if ((c === '<' || c === '>') && quoted === null && following === '(') enter('(')
     // a here-document that was not read as one below (its end word is a value, or is missing): what follows may be its text
-    else if (c === '<' && quoted === null && following !== '<' && /(^|[^<])<$/.test(before) && !outer.some(isArithmetic)) unsure = true
+    else if (c === '<' && quoted === null && following !== '<' && isHeredoc(before) && !outer.some(isArithmetic)) unsure = true
     else if (c === '}' && top?.by === '{' && quoted === top.quoted) leave()
     else if (quoted === '"') {
       if (c === '"') quoted = null
-    } else if (c === '"' || c === "'") quoted = c === "'" && before.endsWith('$') ? "$'" : c
+    } else if (c === '"' || c === "'") {
+      quoted = c === "'" && before.endsWith('$') && before.length !== plainEnd ? "$'" : c
+      if (before.endsWith('$$')) unsure = true // $$ is the process id, which leaves no $ for $'
+    }
     else if (c === '(' && top?.by === '(') top.depth++
     else if (c === ')' && top?.by === '(' && top.depth-- === 0) leave()
-    else if (c === '#' && (before === '' || (/[\s;(`]/.test(before.at(-1)) && !isEscaped(before, before.length - 1)))) comment = true
+    else if (c === '#' && (before === '' || (/[\s;&|<>()`]/.test(before.at(-1)) && before.length !== plainEnd))) {
+      comment = true
+      // after `$(…)` it is part of a word, and inside $( ) bash 3.2 may look for the end in the comment too
+      if (outer.length || /[)`<>]/.test(before.at(-1))) unsure = true
+    }
     else if (c === '\n' && next.length) heredoc = next.shift()
   }
   /** Two lines become one, so the checks see one line. An operator split over them is not read, so it is uncertain. */
@@ -109,9 +126,12 @@ function fillTemplate(parts, insert) {
     if (text === '\n') {
       // the backslash before it is there already: the shell would join the lines
       out = out.slice(0, -1)
+      plainEnd = earlierEnd
       return join()
     }
     out += text
+    earlierEnd = plainEnd
+    plainEnd = out.length
     if (heredoc) line += text
   }
 
@@ -158,7 +178,7 @@ function fillTemplate(parts, insert) {
         continue
       }
       HEREDOC.lastIndex = i
-      const start = c === '<' && !heredoc && !comment && quoted === null && raw[i - 1] !== '<' ? HEREDOC.exec(raw) : null
+      const start = c === '<' && !heredoc && !comment && quoted === null && (!out.endsWith('<') || out.length === plainEnd) ? HEREDOC.exec(raw) : null
       const doc = start && { end: start[3], tabs: start[1] !== '', literal: start[2] !== '', body: '' }
       // only when its last line is there: 1<<n is arithmetic
       if (doc && [raw.slice(i), ...parts.slice(index + 1)].join('').split(/\n|\\n/).slice(1).some(each => isEnd(doc, each))) {
@@ -171,7 +191,7 @@ function fillTemplate(parts, insert) {
       i++
     }
     if (index < parts.length - 1) {
-      const { text, raw } = insert(index, { quoted, heredoc, comment, line, backtick: outer.some(each => each.by === '`'), nested: outer.length > 0, dollar: out.endsWith('$') && !isEscaped(out, out.length - 1), unsure: unsure || escaped || outer.some(each => (each.by === '{' && each.quoted) || isArithmetic(each) || hasCase(each)) })
+      const { text, raw } = insert(index, { quoted, heredoc, comment, line, backtick: outer.some(each => each.by === '`'), nested: outer.length > 0, dollar: out.endsWith('$') && out.length !== plainEnd && !(heredoc && isEscaped(out, out.length - 1)), unsure: unsure || escaped || outer.some(each => (each.by === '{' && each.quoted) || isArithmetic(each) || hasCase(each)) })
       if (raw) {
         // shell syntax, so its quotes count for the values after it
         for (let at = 0; at < text.length; at++) {
@@ -223,7 +243,7 @@ function placed(value, { quoted, heredoc, comment, line, backtick, nested, dolla
     throw new Error('$: a $ stands right before this value, and the shell would read the two together. For a dollar sign, put it in the value')
   }
   if (backtick && /[\\$`]/.test(text)) unsure = true // the shell reads backslashes once more inside ` `
-  if (comment) return text.replace(/[^\w@%+=:,./-]+/g, ' ')
+  if (comment && !unsure) return text.replace(/[^\w@%+=:,./-]+/g, ' ')
   if (heredoc) {
     if ((line + text).split('\n').slice(0, -1).some(each => isEnd(heredoc, each))) throw endError(heredoc)
     if (SAFE.test(text)) return text
