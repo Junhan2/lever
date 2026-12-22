@@ -10,8 +10,8 @@ import { statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { readJson } from './config.mjs'
-import { pickShell } from './helpers/shell.mjs'
+import { configPath, readJson } from './config.mjs'
+import { pickShell, quote } from './helpers/shell.mjs'
 import { createRules } from './rules.mjs'
 
 const SESSION_ID = `lever-${process.pid}`
@@ -81,12 +81,12 @@ export function loadHooks(projectDir, sources = readSettings(projectDir)) {
   return disabled ? { PreToolUse: [], PostToolUse: [] } : hooks
 }
 
-function runHook(hook, payload, cwd) {
+function runHook(hook, payload, projectDir) {
   return new Promise(resolve => {
     const shell = pickShell('/bin/sh')
     let child
     try {
-      child = spawn(shell.file, shell.args(hook.command), { cwd, env: { ...process.env, CLAUDE_PROJECT_DIR: cwd }, stdio: 'pipe' })
+      child = spawn(shell.file, shell.args(hook.command), { cwd: projectDir, env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir }, stdio: 'pipe' })
     } catch (error) {
       resolve({ code: null, stdout: '', stderr: String(error) })
       return
@@ -157,7 +157,7 @@ export async function loadGuardModules(list, notes) {
       const mod = await import(url)
       const check = typeof mod.default === 'function' ? mod.default : mod.check
       if (typeof check === 'function') guards.push({ name: path.basename(entry), check })
-      else notes.push(`guard ${entry} exports no function and was skipped`)
+      else notes.push(`guard ${entry} exports no function`)
     } catch (error) {
       notes.push(`guard ${entry} could not load: ${error.message}`)
     }
@@ -167,7 +167,7 @@ export async function loadGuardModules(list, notes) {
 
 export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
   let modules = null
-  const loadNotes = []
+  const broken = [] // why guards could not load
   let cached = null
   let checkedAt = 0
   let toolUseCount = 0
@@ -195,21 +195,28 @@ export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
   }
 
   /** Runs the hooks of one event that match the tool, with the documented JSON input; [] when none match. */
-  async function runHooks(hooks, event, tool, fields) {
+  async function runHooks(hooks, event, tool, fields, cwd = projectDir) {
     const matching = hooks[event].filter(hook => matcherMatches(hook.matcher, tool))
     if (matching.length === 0) return []
-    const payload = { session_id: SESSION_ID, cwd: projectDir, hook_event_name: event, tool_name: tool, ...fields, tool_use_id: `lever_${++toolUseCount}` }
+    const payload = { session_id: SESSION_ID, cwd, hook_event_name: event, tool_name: tool, ...fields, tool_use_id: `lever_${++toolUseCount}` }
     return Promise.all(matching.map(hook => runHook(hook, payload, projectDir)))
   }
 
-  /** Before a step: { deny } refuses it; `notes` go to the model; `input` replaces the step's input when a hook says so. */
-  async function before(tool, input) {
-    modules ??= await loadGuardModules(guards, loadNotes)
-    const notes = loadNotes.splice(0)
-    for (const guard of modules) {
+  /** Before a step: { deny } refuses it; `notes` go to the model; `input` replaces the step's input when a hook says so.
+   * `cwd` is the folder a command runs in. Guards see a command for another folder as `cd folder && command`, the way
+   * the Bash tool would get it, so a guard that reads only the command text still sees the folder. */
+  async function before(tool, input, cwd = projectDir) {
+    modules ??= loadGuardModules(guards, broken)
+    const notes = []
+    const loaded = await modules
+    // a guard the user listed and that is not there must not mean "no guard"
+    if (broken.length) return { deny: `${broken.join('; ')}. Steps are refused until the guard loads or is taken off the list (${configPath()}, LEVER_GUARDS); then restart lever`, notes }
+    const checks = loaded.map(guard => [guard, input])
+    if (tool === 'Bash' && cwd !== projectDir) checks.push(...loaded.map(guard => [guard, { ...input, command: `cd ${quote(cwd)} && ${input.command}` }]))
+    for (const [guard, seen] of checks) {
       let verdict
       try {
-        verdict = await guard.check({ tool, input, cwd: projectDir })
+        verdict = await guard.check({ tool, input: seen, cwd })
       } catch (error) {
         return { deny: `guard ${guard.name} failed: ${error.message}`, notes }
       }
@@ -222,7 +229,7 @@ export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
     const refusal = settings.rules.check(tool, input)
     if (refusal) return { deny: refusal.deny, notes }
     let replaced = input
-    for (const result of (await runHooks(settings.hooks, 'PreToolUse', tool, { tool_input: input })).map(readPreHook)) {
+    for (const result of (await runHooks(settings.hooks, 'PreToolUse', tool, { tool_input: input }, cwd)).map(readPreHook)) {
       if (result.note) notes.push(result.note)
       if (result.deny) return { deny: result.deny, notes }
       if (result.input) replaced = result.input
@@ -231,8 +238,8 @@ export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
   }
 
   /** After a step that ran: notes from PostToolUse hooks. */
-  async function after(tool, input, response) {
-    return (await runHooks(current().hooks, 'PostToolUse', tool, { tool_input: input, tool_response: response })).flatMap(readPostHook)
+  async function after(tool, input, response, cwd = projectDir) {
+    return (await runHooks(current().hooks, 'PostToolUse', tool, { tool_input: input, tool_response: response }, cwd)).flatMap(readPostHook)
   }
 
   /** True when a permission rule keeps this file from being read, so listings and search results leave it out. */

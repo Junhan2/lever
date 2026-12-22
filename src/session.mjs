@@ -1,7 +1,7 @@
 // One session: the code context with its helpers, the runs, and the replies they produce. It lives inside the worker
 // thread (worker.mjs); tests use it directly.
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { formatWithOptions } from 'node:util'
@@ -17,6 +17,7 @@ const LOG_CAP = 1024 * 1024
 const KEEP_HISTORY = 20
 const KEEP_JOBS = 50
 const KEEP_NAMES = 2000
+const SHELL_WAIT = 2000 // how long a reply waits for commands the code did not await
 // import('./file.mjs') and `import x from './file.mjs'`: project files, not packages
 const FILE_IMPORTS = /\bimport\s*\(\s*(['"`])(\.{0,2}\/[^'"`]+)\1\s*\)|^[ \t]*import\s[^'"\n]*?(['"])(\.{0,2}\/[^'"]+)\3/gm
 // names a run declares: `const a`, `function b`, and the names inside `const { c, d: e } =` or `const [f] =`
@@ -48,6 +49,7 @@ export function createSession(config, events = {}) {
       logsDropped: 0,
       steps: [],
       notes: [],
+      busy: new Set(), // helper calls still working: { label, shell, done }
       loose: new Set(), // helper calls whose result nobody has awaited yet (see exists)
       journal: new Map(),
       bytesIn: 0,
@@ -87,6 +89,44 @@ export function createSession(config, events = {}) {
   const files = createFiles(env)
   const search = createSearch(env)
   const mcp = events.mcp?.(env)
+
+  /** A helper whose calls count as work of their run until they end. */
+  const tracked = (name, fn) => (...args) => {
+    const run = als.getStore() ?? outside
+    const promise = fn(...args)
+    const work = { label: `${name} ${short(args[0]?.file ?? args[0]?.path ?? args[0] ?? '', 40)}`.trim(), shell: false, done: promise }
+    run.busy.add(work)
+    const end = () => run.busy.delete(work)
+    promise.then(end, end)
+    return promise
+  }
+
+  /** Code can end while helper calls it did not await still work: forEach(async …), or a Promise.all that one failure
+   * ended early. The reply waits for them, so it lists every change and undo() covers them. A command gets only a short
+   * time, because it may be a server that is meant to go on. */
+  async function finishWork(run, failed) {
+    const turn = () => new Promise(resolve => setImmediate(resolve))
+    await turn()
+    const waited = new Set()
+    const shellLimit = Date.now() + SHELL_WAIT
+    while (run.busy.size && !run.signal.aborted) {
+      const work = [...run.busy]
+      const files = work.filter(each => !each.shell)
+      if (files.length === 0 && Date.now() >= shellLimit) break
+      for (const each of work) waited.add(each.label)
+      let timer
+      const limit = files.length ? [] : [new Promise(resolve => (timer = setTimeout(resolve, shellLimit - Date.now())))]
+      await Promise.race([Promise.allSettled((files.length ? files : work).map(each => each.done)), ...limit, new Promise(resolve => run.signal.addEventListener('abort', resolve, { once: true }))])
+      clearTimeout(timer)
+      await turn()
+      await turn()
+    }
+    const list = labels => `${labels.slice(0, 3).join('; ')}${labels.length > 3 ? ` (+${labels.length - 3} more)` : ''}`
+    const going = [...run.busy].map(each => each.label)
+    for (const label of going) waited.delete(label)
+    if (waited.size && !failed) run.note([`the code ended before this work did, so the reply waited for it: ${list([...waited])}. forEach does not wait for async functions; use for…of with await, or await Promise.all(list.map(…))`])
+    if (going.length && !run.signal.aborted) run.note([`still running after the reply: ${list(going)}. Its result is lost; await it, or run with {"background": true}`])
+  }
 
   // Logs are kept whole (up to LOG_CAP a run); the reply cuts them, like the returned value, only when it has to.
   const show = value => (isShellResult(value) ? shellText(value, Infinity) : value)
@@ -173,14 +213,14 @@ export function createSession(config, events = {}) {
 
   const helpers = {
     $,
-    read: files.read,
-    write: files.write,
-    edit: files.edit,
+    read: tracked('read', files.read),
+    write: tracked('write', files.write),
+    edit: tracked('edit', files.edit),
     exists: files.exists,
-    ls: files.ls,
-    undo: files.undo,
-    glob: search.glob,
-    grep: search.grep,
+    ls: tracked('ls', files.ls),
+    undo: tracked('undo', files.undo),
+    glob: tracked('glob', search.glob),
+    grep: tracked('grep', search.grep),
     mcp,
     jobs,
     state: {},
@@ -234,7 +274,13 @@ export function createSession(config, events = {}) {
   function remember(run) {
     if (run.journal.size === 0) return
     const after = new Map()
-    for (const file of run.journal.keys()) after.set(file, existsSync(file) ? fingerprint(readFileSync(file)) : null)
+    for (const file of run.journal.keys()) {
+      try {
+        after.set(file, fingerprint(readFileSync(file)))
+      } catch {
+        after.set(file, null) // gone, or not readable any more
+      }
+    }
     history.push({ id: run.id, journal: run.journal, after })
     if (history.length > KEEP_HISTORY) history.shift()
   }
@@ -329,8 +375,8 @@ export function createSession(config, events = {}) {
     } finally {
       run.signal.removeEventListener('abort', onAbort)
     }
-    // one turn of the event loop, so a promise this code rejected without awaiting it is reported in this reply
-    await new Promise(resolve => setImmediate(resolve))
+    // also gives a promise this code rejected without awaiting it the time to be reported in this reply
+    await finishWork(run, error !== null)
     remember(run)
     const reply = compose(run, code, filename, value, error)
     noteDeclared(code)

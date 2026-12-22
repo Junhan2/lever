@@ -4,12 +4,27 @@ import { spawn } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { bytes, short } from '../format.mjs'
 
 const OUTPUT_CAP = 16 * 1024 * 1024
 const SAFE = /^[\w@%+=:,./-]+$/
 const OPTIONS = ['cwd', 'env', 'timeout', 'nothrow', 'input', 'quiet']
 /** What a command chains, for the hint when code calls a method that other shells have and this one does not. */
 export const CHAIN = '.nothrow() .cwd(dir) .env({…}) .timeout(ms) .input(text) .quiet(), then .text() .lines() .json()'
+
+const LEFTOVER_QUIET = 100 // after the shell has exited: silence this long means its output is complete
+const LEFTOVER_MAX = 1000
+
+/** A template's text as the shell should get it. JavaScript drops the backslash of an escape it does not know (`\.`
+ * becomes `.`) and has no value at all for `\1`, which silently changes a grep or sed pattern. Only the escapes that
+ * mean something in a template are read here; every other backslash was written for the shell and stays. */
+const forShell = raw =>
+  raw.replace(/\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r?\n)|([\s\S]))/g, (whole, long, four, two, lineEnd, c) => {
+    const code = Number.parseInt(long ?? four ?? two, 16)
+    if (code <= 0x10ffff) return String.fromCodePoint(code)
+    if (lineEnd) return ''
+    return { n: '\n', r: '\r', t: '\t', '\\': '\\', '`': '`', $: '$' }[c] ?? whole
+  })
 
 const isFolder = dir => {
   try {
@@ -58,7 +73,17 @@ export async function checkStep(env, run, tool, input, label, { kind = tool.toLo
     run.step({ kind, label, ok: false, detail: 'refused' })
     throw new StepRefused(name, verdict.deny)
   }
+  if (verdict.input !== input && kind !== 'mcp') run.note([`a hook changed the input of ${name}; lever applies that only to commands and MCP calls, so the step ran as written`])
   return verdict
+}
+
+/** Notes the options a helper does not have: code written for another library would otherwise get a wider or other
+ * answer than it asked for, without a sign. `instead` says what does the same here. */
+export function noteUnknown(run, helper, options, known, instead = {}) {
+  const unknown = Object.keys(options ?? {}).filter(key => !known.includes(key))
+  if (unknown.length === 0) return
+  const hints = unknown.filter(key => instead[key]).map(key => `for ${key} use ${instead[key]}`)
+  run.note([`${helper} ignored the option${unknown.length === 1 ? '' : 's'} ${unknown.join(', ')}${hints.length ? ` (${hints.join('; ')})` : ` (it takes ${known.join(', ')})`}`])
 }
 
 /** Hands the complete lines in a text chunk to onLine and returns the unfinished end, to pass back in as `rest` with the
@@ -84,9 +109,10 @@ export function pickShell(preferred) {
   return { file, args: command => ['-c', command] }
 }
 
-/** Ends a process and everything it started (it leads its own process group). */
-export function killTree(child, signal = 'SIGTERM') {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return
+/** Ends a process and everything it started (it leads its own process group). `leftovers`: also when the process itself
+ * has exited, for what it left running; only right while its output is still open, which shows the group is alive. */
+export function killTree(child, signal = 'SIGTERM', { leftovers = false } = {}) {
+  if (!child?.pid || (!leftovers && (child.exitCode !== null || child.signalCode !== null))) return
   try {
     if (process.platform !== 'win32') process.kill(-child.pid, signal)
     else child.kill(signal)
@@ -121,7 +147,8 @@ export function createShell(env) {
 
   async function execute(command, options, run) {
     const started = Date.now()
-    const verdict = await env.guard.before('Bash', { command, description: 'step in a lever run' })
+    const cwd = options.cwd ? path.resolve(env.projectDir, expandHome(String(options.cwd))) : env.projectDir
+    const verdict = await env.guard.before('Bash', { command, description: 'step in a lever run' }, cwd)
     run.note(verdict.notes)
     if (verdict.deny) {
       run.step({ kind: 'sh', label: command, ok: false, detail: 'refused', ms: Date.now() - started })
@@ -129,7 +156,6 @@ export function createShell(env) {
       return { refused: verdict.deny }
     }
     const finalCommand = typeof verdict.input?.command === 'string' ? verdict.input.command : command
-    const cwd = options.cwd ? path.resolve(env.projectDir, expandHome(String(options.cwd))) : env.projectDir
     if (!isFolder(cwd)) {
       // spawn reports a missing folder as "spawn /bin/bash ENOENT", which reads as if the shell were missing
       run.step({ kind: 'sh', label: finalCommand, ok: false, detail: 'no such folder', ms: Date.now() - started })
@@ -159,17 +185,21 @@ export function createShell(env) {
       const err = []
       let outBytes = 0
       let errBytes = 0
+      let lastOutput = 0
       child.stdout.on('data', chunk => {
+        lastOutput = Date.now()
+        if (outBytes < OUTPUT_CAP) out.push(chunk.subarray(0, OUTPUT_CAP - outBytes))
         outBytes += chunk.length
-        if (outBytes <= OUTPUT_CAP) out.push(chunk)
       })
       child.stderr.on('data', chunk => {
+        lastOutput = Date.now()
+        if (errBytes < OUTPUT_CAP) err.push(chunk.subarray(0, OUTPUT_CAP - errBytes))
         errBytes += chunk.length
-        if (errBytes <= OUTPUT_CAP) err.push(chunk)
       })
+      let closed = false // the shell and everything that holds its output have ended
       const stop = () => {
-        killTree(child)
-        setTimeout(() => killTree(child, 'SIGKILL'), 2000).unref()
+        killTree(child, 'SIGTERM', { leftovers: !closed })
+        setTimeout(() => killTree(child, 'SIGKILL', { leftovers: !closed }), 2000).unref()
       }
       let timedOut = false
       const timer = options.timeout
@@ -185,11 +215,14 @@ export function createShell(env) {
         settled = true
         if (timer) clearTimeout(timer)
         run.signal.removeEventListener('abort', stop)
-        env.onChild?.(child.pid, false)
         let stderr = Buffer.concat(err).toString('utf8')
         if (error) stderr += `${stderr ? '\n' : ''}${error.message}`
         if (timedOut) stderr += `${stderr ? '\n' : ''}stopped after ${options.timeout} ms`
-        if (outBytes > OUTPUT_CAP) stderr += `\n(stdout over ${OUTPUT_CAP} bytes was dropped)`
+        for (const [name, size] of [['stdout', outBytes], ['stderr', errBytes]]) {
+          if (size <= OUTPUT_CAP) continue
+          if (name === 'stdout') stderr += `\n(stdout over ${OUTPUT_CAP} bytes was dropped)`
+          run.note([`$ kept only the first ${bytes(OUTPUT_CAP)} of ${bytes(size)} of ${name}, so the result is incomplete. Filter it in the command, or send it to a file: ${short(finalCommand)}`])
+        }
         resolve(
           makeResult(finalCommand, {
             exitCode,
@@ -201,12 +234,32 @@ export function createShell(env) {
         )
         run.bytesIn += outBytes + errBytes
       }
-      child.on('error', error => finish(null, null, error))
-      child.on('close', (code, signal) => finish(code, signal))
+      child.on('error', error => {
+        if (child.pid === undefined) closed = true
+        finish(null, null, error)
+      })
+      // A process the command left behind (`server &`) keeps the output open, so 'close' may never come. The command
+      // itself is done when the shell exits: what it wrote is read, and the process goes on until the session ends.
+      child.on('exit', (code, signal) => {
+        const exited = Date.now()
+        const poll = setInterval(() => {
+          const now = Date.now()
+          if (!settled && now - Math.max(lastOutput, exited) < LEFTOVER_QUIET && now - exited < LEFTOVER_MAX) return
+          clearInterval(poll)
+          if (settled) return
+          if (!timedOut && !run.signal.aborted) run.note([`$ left a process running that holds its output: ${short(finalCommand)}. It goes on until the session ends; its later output is not kept`])
+          finish(code, signal)
+        }, 25)
+      })
+      child.on('close', (code, signal) => {
+        closed = true
+        env.onChild?.(child.pid, false)
+        finish(code, signal)
+      })
     })
     run.step({ kind: 'sh', label: finalCommand, ok: result.ok, quiet: Boolean(options.nothrow), detail: result.signal ?? String(result.exitCode), ms: result.ms })
     const response = { stdout: result.stdout.slice(0, 100_000), stderr: result.stderr.slice(0, 100_000), interrupted: Boolean(result.signal), isImage: false }
-    run.note(await env.guard.after('Bash', { command: finalCommand }, response))
+    run.note(await env.guard.after('Bash', { command: finalCommand }, response, cwd))
     return { result }
   }
 
@@ -216,13 +269,18 @@ export function createShell(env) {
       this.options = { ...options }
       this.run = env.run()
       this.started = null
-      const unknown = Object.keys(this.options).filter(key => !OPTIONS.includes(key))
-      if (unknown.length) this.run.note([`$ ignored the option${unknown.length === 1 ? '' : 's'} ${unknown.join(', ')} (it takes ${OPTIONS.join(', ')})`])
+      noteUnknown(this.run, '$', this.options, OPTIONS)
       queueMicrotask(() => this.start())
     }
 
     start() {
-      this.started ??= execute(this.command, this.options, this.run)
+      if (!this.started) {
+        this.started = execute(this.command, this.options, this.run)
+        const work = { label: `$ ${short(this.command, 40)}`, shell: true, done: this.started }
+        this.run.busy.add(work)
+        const end = () => this.run.busy.delete(work)
+        this.started.then(end, end)
+      }
       return this.started
     }
 
@@ -295,19 +353,19 @@ export function createShell(env) {
   }
 
   const build = (strings, values) => {
-    let command = strings[0]
+    let command = forShell(strings[0])
     values.forEach((value, index) => {
       if (value && typeof value === 'object' && value.__leverRaw) command += value.text
       else if (Array.isArray(value)) command += value.map(quote).join(' ')
       else command += quote(value)
-      command += strings[index + 1]
+      command += forShell(strings[index + 1])
     })
     return command
   }
 
   const make = options => {
     const tag = (first, ...values) => {
-      if (Array.isArray(first) && Array.isArray(first.raw)) return new ShellPromise(build(first, values), options)
+      if (Array.isArray(first) && Array.isArray(first.raw)) return new ShellPromise(build(first.raw, values), options)
       if (typeof first === 'string') return new ShellPromise(first, options) // $('ls -la'): a whole command, not quoted
       if (first && typeof first === 'object') return make({ ...options, ...first }) // $({ cwd, timeout, env, nothrow })
       throw new TypeError('Use $`command`, $("command") or $({ cwd, timeout })`command`')

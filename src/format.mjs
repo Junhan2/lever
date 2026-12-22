@@ -81,6 +81,7 @@ export function toPlain(value, { maxString = 2000, maxItems = 200 } = {}) {
       case 'string':
         return cutMiddle(v, maxString)
       case 'number':
+        return Number.isFinite(v) ? v : String(v) // JSON would print NaN and Infinity as null
       case 'boolean':
         return v
       case 'bigint':
@@ -167,6 +168,7 @@ export function render(value, limits = {}) {
     if (plain.every(isPrimitive)) return JSON.stringify(plain)
     return [`(${Array.isArray(value) ? value.length : plain.length} items)`, ...plain.map(item => JSON.stringify(item))].join('\n')
   }
+  if (Object.keys(plain).length === 0) return '{}'
   const lines = []
   const blocks = []
   for (const [key, item] of Object.entries(plain)) {
