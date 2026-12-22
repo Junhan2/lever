@@ -186,3 +186,12 @@ test('a change after the reply is named in the next one, and undo covers it; und
   assert.equal(readFileSync(path.join(dir, 'a.sh'), 'utf8'), '1')
   assert.equal(statSync(path.join(dir, 'a.sh')).mode & 0o777, 0o755)
 })
+
+test('undo covers late changes of different sizes', async () => {
+  const dir = project({ 'a.txt': '1', 'b.txt': '1' })
+  const session = createSession(configFor(dir))
+  await session.run('1', "sleep(20).then(() => { write('a.txt', '2'); write('b.txt', 'x'.repeat(2e7)) }); 'ok'")
+  await new Promise(resolve => setTimeout(resolve, 600))
+  assert.match((await session.run('2', 'await undo()')).text, /skipped: \[\]/)
+  assert.deepEqual(['a.txt', 'b.txt'].map(f => readFileSync(path.join(dir, f), 'utf8')), ['1', '1'])
+})

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { formatWithOptions } from 'node:util'
 import { help } from './docs.mjs'
 import { createEvaluator, lastStatement } from './evaluate.mjs'
-import { bytes, capReply, cutMiddle, errorText, isShellResult, render, renderWithin, seconds, settle, shellText, short } from './format.mjs'
+import { bytes, capReply, cutMiddle, errorText, isShellResult, listed, render, renderWithin, seconds, settle, shellText, short } from './format.mjs'
 import { createGuard } from './guard.mjs'
 import { createFiles, fingerprint } from './helpers/files.mjs'
 import { createSearch } from './helpers/search.mjs'
@@ -89,7 +89,16 @@ export function createSession(config, events = {}) {
   const $ = createShell(env)
   const files = createFiles(env)
   const search = createSearch(env)
-  const mcp = events.mcp?.(env)
+  const mcp = events.mcp?.({
+    ...env,
+    /** Counts a call as work of its run. Like a command, it may go on for long, so a reply waits for it only shortly. */
+    track(run, label, done) {
+      const work = { label: () => label, shell: true, done }
+      run.busy.add(work)
+      const end = () => run.busy.delete(work)
+      done.then(end, end)
+    },
+  })
 
   /** A helper whose calls count as work of their run until they end. */
   const tracked = (name, fn) => async (...args) => {
@@ -102,7 +111,8 @@ export function createSession(config, events = {}) {
       return await promise
     } finally {
       run.busy.delete(work)
-      if (run.replied) rememberLate(run)
+      // once all its file work is done: a file still being written has no last content yet
+      if (run.replied && ![...run.busy].some(each => !each.shell)) rememberLate(run)
     }
   }
 
@@ -126,11 +136,10 @@ export function createSession(config, events = {}) {
       await turn()
       await turn()
     }
-    const list = labels => `${labels.slice(0, 3).join('; ')}${labels.length > 3 ? ` (+${labels.length - 3} more)` : ''}`
     const going = [...run.busy].map(each => each.label())
     for (const label of going) waited.delete(label)
-    if (waited.size && !failed) run.note([`the code ended before this work did, so the reply waited for it: ${list([...waited])}. forEach does not wait for async functions; use for…of with await, or await Promise.all(list.map(…))`])
-    if (going.length && !run.signal.aborted) run.note([`still running after the reply: ${list(going)}. Its result is not in this reply. That is fine for a server; for anything else, await it`])
+    if (waited.size && !failed) run.note([`the code ended before this work did, so the reply waited for it: ${listed([...waited], 3, '; ')}. forEach does not wait for async functions; use for…of with await, or await Promise.all(list.map(…))`])
+    if (going.length && !run.signal.aborted) run.note([`still running after the reply: ${listed(going, 3, '; ')}. Its result is not in this reply. That is fine for a server; for anything else, await it`])
   }
 
   // Logs are kept whole (up to LOG_CAP a run); the reply cuts them, like the returned value, only when it has to.
@@ -276,6 +285,8 @@ export function createSession(config, events = {}) {
     return null
   }
 
+  const changedFiles = run => [...run.journal.keys()].map(file => path.relative(config.projectDir, file) || file)
+
   function remember(run) {
     if (run.journal.size === 0) return
     const after = new Map()
@@ -294,8 +305,7 @@ export function createSession(config, events = {}) {
    * reply names them. */
   function rememberLate(run) {
     if (run.journal.size === 0) return
-    const names = [...run.journal.keys()].map(file => path.relative(config.projectDir, file) || file)
-    late.push(`run ${run.id} changed ${names.join(', ')} after its reply, from code that was not awaited · undo(${run.id}) puts back all its changes`)
+    late.push(`run ${run.id} changed ${listed(changedFiles(run), 10)} after its reply, from code that was not awaited · undo(${run.id}) puts back all its changes`)
     const first = history.findIndex(entry => entry.id === run.id)
     if (first !== -1) {
       const [entry] = history.splice(first, 1)
@@ -340,12 +350,12 @@ export function createSession(config, events = {}) {
       lines.push(`${kinds} · read ${bytes(run.bytesIn)}, returned ${bytes(returned)} · ${seconds(Date.now() - run.startedAt)}`)
     }
     const list = (label, items) => {
-      if (items.length) lines.push(`${label}: ${items.slice(0, 5).join('; ')}${items.length > 5 ? ` (+${items.length - 5} more)` : ''}`)
+      if (items.length) lines.push(`${label}: ${listed(items, 5, '; ')}`)
     }
     list('failed', failed)
     list('refused', refused)
-    const changed = [...run.journal.keys()].map(file => path.relative(config.projectDir, file) || file)
-    if (changed.length) lines.push(`changed: ${changed.slice(0, 10).join(', ')}${changed.length > 10 ? ` (+${changed.length - 10} more)` : ''} · undo() puts them back`)
+    const changed = changedFiles(run)
+    if (changed.length) lines.push(`changed: ${listed(changed, 10)} · undo() puts them back`)
     for (const note of run.notes) lines.push(`note: ${note}`)
     if (run.loose.size) {
       const calls = [...new Set([...run.loose].map(call => call.label))]

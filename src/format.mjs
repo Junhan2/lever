@@ -18,7 +18,11 @@ export const short = (text, max = 60) => {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line
 }
 
-const isThenable = value =>
+/** The first `max` items on one line, and how many more there are. */
+export const listed = (items, max, separator = ', ') =>
+  `${items.slice(0, max).join(separator)}${items.length > max ? ` (+${items.length - max} more)` : ''}`
+
+export const isThenable = value =>
   value !== null && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function'
 export const isShellResult = value => value !== null && typeof value === 'object' && value.__lever === 'shell'
 const isErrorLike = value => value !== null && typeof value === 'object' && tagOf(value) === 'Error'

@@ -1,12 +1,13 @@
 // read / write / edit / exists / ls, plus the undo journal. Every change keeps the file's earlier content so undo()
 // can put it back; writes keep the file's mode because they rewrite it in place.
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { types } from 'node:util'
 import { escapeRegExp } from '../glob.mjs'
-import { isShellResult } from '../format.mjs'
+import { isShellResult, isThenable, listed } from '../format.mjs'
 import { checkStep, expandHome, noteUnknown } from './shell.mjs'
 
 class EditError extends Error {
@@ -15,6 +16,8 @@ class EditError extends Error {
     this.name = 'EditError'
   }
 }
+
+const A_PROMISE = 'a promise (is an await missing?)'
 
 /** What write() puts in the file. Values that JSON turns into nothing or `{}` are mistakes in the code (a missing
  * await, a wrong property), and writing them would replace the file's content, so they are errors. */
@@ -27,13 +30,10 @@ function fileData(content) {
   }
   if (content === undefined) refuse('undefined')
   if (typeof content === 'function') refuse('a function')
-  const lost = value =>
-    typeof value?.then === 'function' ? 'a promise (is an await missing?)'
-    : types.isMap(content) || types.isSet(content) ? 'a Map or Set, which JSON writes as {} (spread it into an array first)'
-    : null
   return `${JSON.stringify(content, (key, value) => {
-    const what = lost(value)
-    return what ? refuse(key === '' ? what : `an object whose "${key}" is ${what}`) : value
+    const wrong = isThenable(value) ? A_PROMISE : types.isMap(value) || types.isSet(value) ? 'a Map or Set, which JSON writes as {} (spread it into an array first)' : null
+    if (wrong) refuse(key === '' ? wrong : `an object whose "${key}" is ${wrong}`)
+    return value
   }, 2)}\n`
 }
 
@@ -41,11 +41,9 @@ function fileData(content) {
 function editText(value, what) {
   if (typeof value === 'string') return value
   if (typeof value === 'number') return String(value)
-  const got = value === undefined || value === null ? String(value) : typeof value?.then === 'function' ? 'a promise (is an await missing?)' : typeof value
+  const got = value === undefined || value === null ? String(value) : isThenable(value) ? A_PROMISE : typeof value
   throw new EditError(`edit: the ${what} text must be a string, got ${got}; nothing was changed${what === 'new' ? ". To delete text, pass ''" : ''}`)
 }
-
-const isUtf8 = (data, text) => !text.includes('\ufffd') || Buffer.from(text).equals(data)
 
 const countOf = (text, part) => {
   let count = 0
@@ -211,7 +209,7 @@ export function createFiles(env) {
       if (first && run.journal.has(file)) {
         const before = run.journal.get(file)
         const now = await fs.readFile(file).catch(() => null)
-        if (now === null ? before === null : before !== null && now.equals(before)) run.journal.delete(file)
+        if (now === before || (before && now?.equals(before))) run.journal.delete(file)
       }
       throw await explain(error, helper, file)
     }
@@ -232,7 +230,7 @@ export function createFiles(env) {
     run.step({ kind: 'read', label: shown(file), ok: true })
     if (options.encoding === 'buffer') return data
     let text = data.toString(options.encoding ?? 'utf8')
-    if (/^utf-?8$/i.test(options.encoding ?? 'utf8') && !isUtf8(data, text)) {
+    if (/^utf-?8$/i.test(options.encoding ?? 'utf8') && !isUtf8(data)) {
       run.note([`${shown(file)} is not UTF-8 text, so some characters were lost in reading; do not write this text back. read(path, {encoding: 'latin1' | 'utf16le' | 'buffer'}) reads other kinds`])
     }
     if (ranged) {
@@ -294,7 +292,7 @@ export function createFiles(env) {
       })
       run.bytesIn += data.length
       const original = data.toString('utf8')
-      if (!isUtf8(data, original)) throw new EditError(`edit(${shown(file)}): the file is not UTF-8 text, and writing it back would damage it; nothing was changed. Use read(path, {encoding: 'buffer'}) and write(path, buffer), or a command such as iconv`)
+      if (!isUtf8(data)) throw new EditError(`edit(${shown(file)}): the file is not UTF-8 text, and writing it back would damage it; nothing was changed. Use read(path, {encoding: 'buffer'}) and write(path, buffer), or a command such as iconv`)
 
       let text = original
       let replaced = 0
@@ -381,9 +379,8 @@ export function createFiles(env) {
    * unless { force: true }, so undo never destroys newer work. */
   async function undo(id, { force = false } = {}) {
     const run = env.run()
-    const index = id === undefined ? env.history.findLastIndex(entry => !entry.partly) : env.history.findIndex(entry => entry.id === String(id))
     const own = run.journal.size > 0 && (id === undefined || String(id) === run.id)
-    const target = own ? { id: run.id, journal: run.journal } : env.history[index]
+    const target = own ? { id: run.id, journal: run.journal } : env.history.findLast(entry => (id === undefined ? !entry.partly : entry.id === String(id)))
     if (!target) return { restored: [], skipped: [], note: 'nothing to undo' }
     const restored = []
     const skipped = []
@@ -392,7 +389,7 @@ export function createFiles(env) {
       const written = target.after?.get(file)
       await inTurn(file, async () => {
         const now = await fs.readFile(file).catch(() => null)
-        const unchangedSince = own || (now === null ? written === null : written !== null && fingerprint(now) === written)
+        const unchangedSince = own || (now && fingerprint(now)) === written
         if (!unchangedSince && !force) {
           skipped.push(shown(file))
           left.set(file, before)
@@ -410,11 +407,9 @@ export function createFiles(env) {
       })
     }
     // without the skipped files the next undo() goes on to the run before this one
-    if (own) {
-      // its journal is empty now, so the run leaves nothing in the history
-    } else if (left.size) Object.assign(target, { journal: left, partly: true })
-    else env.history.splice(env.history.indexOf(target), 1)
-    if (restored.length) run.note([`undo of run ${target.id} put back ${restored.slice(0, 10).join(', ')}${restored.length > 10 ? ` (+${restored.length - 10} more)` : ''}`])
+    if (left.size) Object.assign(target, { journal: left, partly: true })
+    else if (!own) env.history.splice(env.history.indexOf(target), 1)
+    if (restored.length) run.note([`undo of run ${target.id} put back ${listed(restored, 10)}`])
     run.step({ kind: 'undo', label: `run ${target.id}`, ok: true, changed: restored.length > 0 })
     return { run: target.id, restored, skipped, ...(left.size ? { note: `skipped files changed since; undo(${target.id}, {force: true}) puts them back anyway` } : {}) }
   }

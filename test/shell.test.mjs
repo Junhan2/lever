@@ -209,6 +209,14 @@ ${message}
 EOF
 )"`
   assert.equal(await commit('fix: two bugs #12\n\n- first, done').text(), 'fix: two bugs #12\n\n- first, done')
+  assert.throws(() => $`echo "$(cat <<'EOF'
+1) ${'a b'}
+EOF
+)"`, /not certain/)
+  assert.throws(() => $`cat <(cat <<'EOF'
+${'a) b'}
+EOF
+)`, /not certain/)
   assert.throws(() => commit("fix: don't crash\n1) run `echo RAN`"), /git commit -m/)
   assert.throws(() => $`F="/a b/c"; echo "\${F#${'/a b'}/}"`, /not certain/)
   assert.throws(() => $`echo $((1 + ${'$(echo 1)'}))`, /not certain/)
@@ -216,4 +224,10 @@ EOF
   assert.equal(await $`F="/a b/c"; echo \${F#${'/a b'}/} "\${F%/c}" ${'x y'}`.text(), 'c /a b x y')
   assert.throws(() => $`echo "costs $${50}"`, /stands right before/)
   assert.equal(await $`printf '%s,' \"key: a  b\" "say \"hi\"" x`.text(), 'key: a  b,say "hi",x,')
+})
+
+test('quotes inside $.raw count for the values after it', { skip: process.platform === 'win32' }, async () => {
+  const $ = createShell(makeEnv(project()))
+  const x = '$(echo RAN) y'
+  assert.equal(await $`echo ${$.raw('"a')} ${x}" ${$.raw("'b c' \\' | cat")}`.text(), `a ${x} b c '`)
 })

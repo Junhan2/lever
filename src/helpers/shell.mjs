@@ -23,7 +23,7 @@ const HEREDOC = /<<(-?)[ \t]*(['"]?)(\w[\w.-]*)\2/y
 const CASE = /\bcase\s[\s\S]*\sin\b/ // its patterns end with a ) that closes nothing
 const TEMPLATE_ESCAPES = { n: '\n', r: '\r', t: '\t', '\\': '\\', '`': '`', $: '$' }
 
-/** The command for a template: its raw parts, with `insert(index, place)` between them.
+/** The command for a template: its raw parts, with what `insert(index, place)` gives between them: { text, raw }.
  *
  * JavaScript drops the backslash of an escape it does not know (`\.` becomes `.`) and has no value at all for `\1`,
  * which silently changes a grep or sed pattern. Only the escapes that mean something in a template are read here; every
@@ -49,13 +49,14 @@ function fillTemplate(parts, insert) {
     if (isEnd(heredoc, line)) {
       if (valued) throw endError(heredoc)
       heredoc = next.shift() ?? null
-    } else if (heredoc) heredoc.body += `${line}\n`
+    } else heredoc.body += `${line}\n`
     line = ''
     valued = false
   }
+  const hasCase = each => each.by === '(' && CASE.test(out.slice(each.start))
   const leave = () => {
     const top = outer.pop()
-    if (top.by === '(' && CASE.test(out.slice(top.start))) unsure = true
+    if (hasCase(top)) unsure = true
     quoted = top.quoted
     soft = top.soft
   }
@@ -79,6 +80,7 @@ function fillTemplate(parts, insert) {
       if (c === "'") quoted = null
     } else if (c === '`') top?.by === '`' ? leave() : enter('`')
     else if (c === '$' && (following === '(' || following === '{')) enter(following)
+    else if ((c === '<' || c === '>') && quoted === null && following === '(') enter('(')
     else if (c === '}' && top?.by === '{' && quoted === top.quoted) leave()
     else if (quoted === '"') {
       if (c === '"') quoted = null
@@ -143,7 +145,18 @@ function fillTemplate(parts, insert) {
       i++
     }
     if (index < parts.length - 1) {
-      const text = insert(index, { quoted, heredoc, comment, line, backtick: outer.some(each => each.by === '`'), nested: outer.length > 0, dollar: /(^|[^\\])(\\\\)*\$$/.test(out), unsure: unsure || escaped || outer.some(each => (each.by === '{' && each.quoted) || isArithmetic(each)) || outer.some(each => each.by === '(' && CASE.test(out.slice(each.start))) })
+      const { text, raw } = insert(index, { quoted, heredoc, comment, line, backtick: outer.some(each => each.by === '`'), nested: outer.length > 0, dollar: /(^|[^\\])(\\\\)*\$$/.test(out), unsure: unsure || escaped || outer.some(each => (each.by === '{' && each.quoted) || isArithmetic(each) || hasCase(each)) })
+      if (raw) {
+        // shell syntax, so its quotes count for the values after it
+        for (let at = 0; at < text.length; at++) {
+          if (escaped || (text[at] === '\\' && !heredoc && !comment && quoted !== "'")) {
+            escaped = !escaped
+            addPlain(text[at])
+          } else add(text[at], text[at + 1])
+        }
+        if (text.includes('<<')) unsure = true // a here-document in it is not followed
+        return
+      }
       out += text
       escaped = false
       if (heredoc) {
@@ -179,7 +192,7 @@ function placed(value, { quoted, heredoc, comment, line, backtick, nested, dolla
     if ((line + text).split('\n').slice(0, -1).some(each => isEnd(heredoc, each))) throw endError(heredoc)
     if (SAFE.test(text)) return text
     // macOS's bash reads quotes and brackets of a here-document inside $( ) as if they were outside it
-    if (nested && /['"`()\\]|\$\{/.test(text)) unsure = true
+    if (nested && /['"`()\\]|\$\{/.test(heredoc.body + line + text)) unsure = true
     if (heredoc.literal && !unsure) return text
     if (unsure || /(^|[^\\])(\\\\)*(\$\(|`)/m.test(heredoc.body + line) || /(^|[^\\])(\\\\)*\\$/.test(line)) unsure = true
     else return text.replace(/[\\$`]/g, '\\$&')
@@ -517,7 +530,7 @@ export function createShell(env) {
     }
   }
 
-  const build = (raw, values) => fillTemplate(raw, (index, place) => (values[index]?.__leverRaw ? values[index].text : placed(values[index], place)))
+  const build = (raw, values) => fillTemplate(raw, (index, place) => (values[index]?.__leverRaw ? { text: values[index].text, raw: true } : { text: placed(values[index], place) }))
 
   const make = options => {
     const tag = (first, ...values) => {

@@ -312,7 +312,9 @@ export function createMcp(env, config) {
     try {
       const target = client(server)
       await target.start()
-      result = await target.request('tools/call', { name: tool, arguments: input }, { signal: run.signal })
+      const answer = target.request('tools/call', { name: tool, arguments: input }, { signal: run.signal })
+      env.track?.(run, `mcp ${label}`, answer)
+      result = await answer
     } catch (error) {
       run.step({ kind: 'mcp', label, ok: false, detail: error.code ?? 'error', ms: Date.now() - started })
       throw error
