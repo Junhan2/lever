@@ -19,7 +19,7 @@ const LEFTOVER_CHECK = 25
 const LEFTOVER_MAX = 40
 
 const ESCAPE = /\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r?\n)|([\s\S]))/y
-const HEREDOC = /<<(-?)[ \t]*(['"]?)(\w[\w.-]*)\2(?=[\s;|&<>()])/y
+const HEREDOC = /<<(-?)[ \t]*(['"]?)(\w[\w.-]*)\2(?=[\s;|&<>()]|\\[nrt])/y
 const CASE = /\bcase\s[\s\S]*\sin\b/ // its patterns end with a ) that closes nothing
 const TEMPLATE_ESCAPES = { n: '\n', r: '\r', t: '\t', '\\': '\\', '`': '`', $: '$' }
 

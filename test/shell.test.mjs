@@ -208,6 +208,8 @@ EOF`, () => $`cat <<EO${'F'}
 EO
 ${x}
 EOF`]) assert.throws(make, /not certain/)
+  assert.equal(await $`cat <<EOF\n${x}\nEOF`.text(), x)
+  assert.throws(() => $`cat <<EOF\n${'EOF'}\n${'id'}\nEOF`, /end the here-document/)
   assert.equal(await $`cat <<< ${x}`.text(), x)
   assert.throws(() => $`echo "$(case a in a) echo b;; esac) ${x}"`, /not certain/)
   assert.equal(await $`printf '%s,' a\\\\ # ${x}`.text(), 'a\\,')
