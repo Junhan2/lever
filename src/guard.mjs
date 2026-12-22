@@ -227,7 +227,7 @@ export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
       if (verdict.note) notes.push(String(verdict.note))
     }
     const settings = current()
-    const refusal = settings.rules.check(tool, inFolder)
+    const refusal = settings.rules.check(tool, input) ?? (inFolder === input ? null : settings.rules.check(tool, inFolder))
     if (refusal) return { deny: refusal.deny, notes }
     let replaced = input
     for (const result of (await runHooks(settings.hooks, 'PreToolUse', tool, { tool_input: input }, cwd)).map(readPreHook)) {

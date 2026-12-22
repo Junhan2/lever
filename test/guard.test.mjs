@@ -64,10 +64,11 @@ test('hooks are off unless asked for, and guard modules run first', async () => 
 
 test('rules see the folder of a command, and a hook that wants another input stops a file step', async () => {
   const answer = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'allow', updatedInput: { file_path: '/elsewhere' } } })
-  const dir = project({ permissions: { deny: ['Bash(cd *private*)'] }, hooks: { PreToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', command: `echo '${answer}'` }] }] } })
+  const dir = project({ permissions: { deny: ['Bash(cd *private*)', 'Bash(rm *)'] }, hooks: { PreToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', command: `echo '${answer}'` }] }] } })
   const guard = createGuard({ projectDir: dir, hooks: 'on' })
   assert.match((await guard.before('Bash', { command: 'cat a' }, path.join(dir, 'private'))).deny, /permission rule/)
   assert.equal((await guard.before('Bash', { command: 'cat a' }, path.join(dir, 'open'))).deny, undefined)
+  assert.match((await guard.before('Bash', { command: 'rm a' }, `${dir}/odd\\`)).deny, /permission rule/)
   const run = fakeRun()
   await assert.rejects(checkStep({ guard }, run, 'Read', { file_path: '/a' }, 'a'), /another input/)
 })
