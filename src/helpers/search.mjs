@@ -292,6 +292,7 @@ export function createSearch(env) {
       const cut = mode === 'content' ? result.filter(item => item.text.length >= LINE_MAX && /^…|…$/m.test(item.text)).length : 0
       if (cut) run.note([`grep: ${cut} matched line${cut === 1 ? ' is' : 's are'} longer than ${LINE_MAX} characters, and text holds only the part around the match; read(match, {from: match.line, to: match.line}) gives a whole line`])
       if (mode === 'files_with_matches') result.sort()
+      else result.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)) // ripgrep's threads finish in any order
     } else result = Object.fromEntries(visible(Object.entries(result).sort(([a], [b]) => (a < b ? -1 : 1)), ([file]) => file, run))
     const size = Array.isArray(result) ? result.length : Object.keys(result).length
     run.step({ kind: 'grep', label, ok: true, detail: `${size} ${mode === 'content' ? 'matches' : 'files'}`, ms: Date.now() - started })

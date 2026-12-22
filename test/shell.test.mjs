@@ -182,8 +182,14 @@ $(printf %s ${x})
 EOF`, /not certain/)
   for (const make of [() => $`echo "\\${x}"`, () => $`echo \\${x}`, () => $`cat <<EOF
 \\${x}
-EOF`]) assert.throws(make, /not certain/)
+EOF`, () => $`cat <<EOF
+${x}
+  EOF`, () => $`cat <<EOF
+$(echo ")" ${x})
+EOF`, () => $`echo \`echo ${x}\``]) assert.throws(make, /not certain/)
   assert.throws(() => $`echo "$(case a in a) echo b;; esac) ${x}"`, /not certain/)
+  assert.equal(await $`printf '%s,' a\\\\ # ${x}`.text(), 'a\\,')
+  assert.equal(await $`echo $((1<<n)) ${x} \`echo ${'a b'}\``.env({ n: '2' }).text(), `4 ${x} a b`)
   assert.throws(() => $`cat <<EOF
 E${'OF\necho RAN'}
 EOF`, /end the here-document/)

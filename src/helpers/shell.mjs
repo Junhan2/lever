@@ -31,7 +31,7 @@ const TEMPLATE_ESCAPES = { n: '\n', r: '\r', t: '\t', '\\': '\\', '`': '`', $: '
  * quotes and here-documents, where it would not, it is the quote.
  *
  * place says where a value lands: { quoted: null | '"' | "'" | "$'", heredoc: null | { end, literal, body }, comment,
- * line (of the here-document so far), unsure (the quotes cannot be told for certain) }. */
+ * line (of the here-document so far), backtick (inside ` `), unsure (the quotes cannot be told for certain) }. */
 function fillTemplate(parts, insert) {
   let quoted = null // the shell quote that is open
   let heredoc = null // the here-document that is open
@@ -80,7 +80,7 @@ function fillTemplate(parts, insert) {
     } else if (c === '"' || c === "'") quoted = c === "'" && before.endsWith('$') ? "$'" : c
     else if (c === '(' && top?.by === '(') top.depth++
     else if (c === ')' && top?.by === '(' && top.depth-- === 0) leave()
-    else if (c === '#' && /(^|[^\\][\s;(`]|^[\s;(`])$/.test(before)) comment = true
+    else if (c === '#' && /(^|(^|[^\\])(\\\\)*[\s;(`])$/.test(before)) comment = true
     else if (c === '\n' && next.length) heredoc = next.shift()
   }
   /** Adds text the shell reads as it is, whatever stands in it: an escaped character, or a value. */
@@ -129,11 +129,13 @@ function fillTemplate(parts, insert) {
         i += start[0].length
         continue
       }
+      // no last line, and not arithmetic: the shell may take the rest as the here-document
+      if (doc && !/\(\([^)]*$/.test(out)) unsure = true
       add(c, raw[i + 1])
       i++
     }
     if (index < parts.length - 1) {
-      const text = insert(index, { quoted, heredoc, comment, line, unsure: unsure || escaped || outer.some(each => each.by === '(' && CASE.test(out.slice(each.start))) })
+      const text = insert(index, { quoted, heredoc, comment, line, backtick: outer.some(each => each.by === '`'), unsure: unsure || escaped || outer.some(each => each.by === '(' && CASE.test(out.slice(each.start))) })
       out += text
       escaped = false
       if (heredoc) {
@@ -155,20 +157,22 @@ const endError = ({ end }) => new Error(`$: a value makes the line ${end}, which
 
 /** A value as text that means exactly that value where it lands in the command. Where that cannot be told, it throws:
  * a guess could run part of the value as a command. */
-function placed(value, { quoted, heredoc, comment, line, unsure }) {
+function placed(value, { quoted, heredoc, comment, line, backtick, unsure }) {
   const list = Array.isArray(value)
   const plain = list ? value.map(quote).join(' ') : quote(value)
-  if (process.platform === 'win32' || !(quoted || heredoc || comment || unsure)) return plain
+  if (process.platform === 'win32' || !(quoted || heredoc || comment || backtick || unsure)) return plain
   const text = list ? value.join(' ') : String(value ?? '')
+  if (backtick && /[\\$`]/.test(text)) unsure = true // the shell reads backslashes once more inside ` `
   if (comment) return text.replace(/[^\w@%+=:,./-]+/g, ' ')
   if (heredoc) {
     if ((line + text).split('\n').slice(0, -1).some(each => isEnd(heredoc, each))) throw endError(heredoc)
     if (heredoc.literal || SAFE.test(text)) return text
-    if (/\$\([^)]*$/.test(heredoc.body + line) || (heredoc.body + line).split('`').length % 2 === 0 || /(^|[^\\])(\\\\)*\\$/.test(line)) unsure = true
+    if (/(^|[^\\])(\\\\)*(\$\(|`)/m.test(heredoc.body + line) || /(^|[^\\])(\\\\)*\\$/.test(line)) unsure = true
     else return text.replace(/[\\$`]/g, '\\$&')
   }
   if (text === '' || SAFE.test(text)) return quoted ? text : plain
-  if (unsure) throw new Error('$: this value stands right after a backslash, or inside $( ) with a case statement or in a here-document, where its quoting is not certain. Run the inner command on its own first, or pass the value with .env({ NAME: value }) and write "$NAME"')
+  if (unsure) throw new Error('$: this value stands right after a backslash, in ` `, in a here-document without its last line, or in $( ) with a case statement or inside a here-document, where its quoting is not certain. Run the inner command on its own first, or pass the value with .env({ NAME: value }) and write "$NAME"')
+  if (!quoted) return plain
   // the open quote is closed, the value stands in its own, and the quote opens again
   return `${quoted.at(-1)}${quote(text)}${quoted}`
 }
