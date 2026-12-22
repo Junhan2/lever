@@ -233,7 +233,11 @@ sub others {
       # an agent's own helpers (MCP servers) are started by no shell
       my $by_shell = !$agent || grep { (arguments($_->{pid}))[0] =~ /sh$/ } @job;
       $surely = $group{$i->{group}};
-      $related = $surely || ($i->{start} >= $first - $BEFORE && $by_shell && is_near(scalar folder_of($pid), \%folder, $i->{start} >= $first && $args[0] =~ m{(?:^|/)(?:python|node|ruby|perl|java|php|bun|deno|\w*sh$)}));
+      # a script that made itself a daemon: under no agent, and newer than the job, as is all above it up to what it shares
+      # with this wait
+      my ($top) = grep { $_ == $#job || $mine{$job[$_ + 1]{pid}} } 0 .. $#job;
+      my $daemon = $first && !$agent && $job[$top]{start} >= $first && $args[0] =~ m{(?:^|/)(?:python|node|ruby|perl|java|php|bun|deno|\w*sh$)};
+      $related = $surely || ($i->{start} >= $first - $BEFORE && $by_shell && is_near(scalar folder_of($pid), \%folder, $daemon));
     }
     next if !$surely && !$related;
     for my $f (@$file) {
@@ -258,10 +262,10 @@ sub is_agent {
 }
 
 # Whether a folder is one of the job's, above it or below it. A script that made itself a daemon works in /, so
-# there it counts when it is new.
+# there it counts when it may be one.
 sub is_near {
-  my ($folder, $of_job, $is_new) = @_;
-  return $is_new if !defined $folder || $folder eq '/';
+  my ($folder, $of_job, $daemon) = @_;
+  return $daemon if !defined $folder || $folder eq '/';
   my $home = $ENV{HOME} // '/';
   for (keys %$of_job) {
     return 1 if $_ eq $folder;
