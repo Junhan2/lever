@@ -2,9 +2,10 @@
 # log every ten seconds. Once nothing can write that log any more, the answer after 290 seconds is the answer now, and the
 # sleep returns. For that it has to have seen a process write the file, and then to find that
 #   - that process, and the scripts above it, have ended;
-#   - nothing they left behind runs: no process of their group, and no orphan born during the job in its folder;
-#   - no process names the file, on its command line or in the script it runs, unless it only reads.
-# In every other case it sleeps as long as it was told to.
+#   - nothing related to them runs: nothing of their process group, nothing else that this shell started, and nothing
+#     that a shell started since shortly before the job in the same folder, or in one above or below it;
+#   - no process names the file, on its command line or in the script it runs.
+# What only looks at files does not count. In every other case it sleeps as long as it was told to.
 #
 #   still.pl SECONDS                in place of sleep: reads the command it is part of to learn which files are looked at
 #                                   next
@@ -21,13 +22,14 @@ use Fcntl qw(O_WRONLY O_CREAT O_APPEND O_EXCL O_NOFOLLOW);
 
 my $MAC = $^O eq 'darwin';
 my $TICK = 0.1;
-my $QUIET = 3;              # seconds without a writer or a change, for "quiet"
+my $QUIET = 5;              # seconds without a writer or a change, for "quiet"
 my $FRESH = 180;            # how long what one sleep saw counts for the next command
 my $LOOK_AGAIN = 5;         # how long a loop may rely on the last full look
 my $BIG = 1024 * 1024;      # scripts larger than this are not read
 my $MEMORY = ($ENV{TMPDIR} || '/tmp') . "/lever-waits-$<";
+my $BEFORE = 600;           # seconds; what started longer than this before the job is taken as no part of it
 # Programs that start jobs and live on: a job's own scripts are looked for up to one of these.
-my $AGENT = qr/^(?:claude|codex|grok|gemini|opencode|cursor|tmux|screen|login|sshd|expect|script|terminal|iterm|ghostty|code|electron|lever)/i;
+my $AGENT = qr/^(?:claude|codex|grok|gemini|opencode|cursor|cursor-agent|tmux|tmux: .*|screen|login|sshd|sshd-session|terminal|iterm2|ghostty|code|code helper.*|electron)$/i;
 my $ROOT = qr/^(?:launchd|systemd|init)/;
 
 # The options of each looking command whose value is the next word.
@@ -41,25 +43,28 @@ exit still(@ARGV[1 .. $#ARGV]) if @ARGV && $ARGV[0] eq '--still';
 
 my $seconds = duration(@ARGV);
 my $start = time;
-my ($files, $endless) = defined $seconds && $seconds >= 2 ? eval { looks(command_of(getppid())) } : ();
+my ($files, $loop) = defined $seconds && $seconds >= 2 ? eval { looks(command_of(getppid())) } : ();
 exec '/bin/sleep', @ARGV or exit 1 if !$files || !@$files;
-my $parent = info(getppid());
-my $mark = "$MEMORY/told-" . getppid() . "-$parent->{start}";
-if ($endless && -e $mark) {
-  # The loop looked again after everything was settled, and goes on: it cannot end.
-  my ($why) = wait_for($files, $seconds, 0);
-  if ($why eq 'ended') {
-    print STDERR "sleep: this loop can never end: ", names($files), " will not change any more, and what it waits for is not there. It was stopped\n";
-    kill 'TERM', getppid();
-    exit 1;
-  }
-} else {
-  my ($why) = wait_for($files, $seconds, 0);
-  if ($why eq 'ended') { told(time - $start); exit 0 }
-}
+my $mark = "$MEMORY/told-" . getppid() . '-' . (info(getppid()) || { start => 0 })->{start};
+eval { watch() };    # whatever goes wrong in there, the time is slept
 my $left = $start + $seconds - time;
 exec '/bin/sleep', sprintf '%.3f', $left if $left > 0;
 exit 0;
+
+sub watch {
+  if ($loop && $loop ne 'for' && -e $mark) {
+    # It was told that nothing changes any more, looked again, and goes on. A loop that only looks cannot end then; any
+    # other waits for something else as well.
+    if ($loop eq 'endless' && (wait_for($files, $seconds, 0))[0] eq 'ended') {
+      print STDERR "sleep: this loop can never end: ", names($files), " will not change any more, and what it waits for is not there. It was stopped\n";
+      kill 'TERM', getppid();
+      exit 1;
+    }
+  } elsif ((wait_for($files, $seconds, 0))[0] eq 'ended') {
+    told(time - $start);
+    exit 0;
+  }
+}
 
 sub duration {
   return if !@_;
@@ -118,14 +123,14 @@ sub wait_for {
       # one more look at who holds the files, and at who else could write them later
       my $new = scan(\@file, \%mine);
       return 'limit' if $new < 0;
-      if (!($new || others(\@file, \%mine)) && is_settled(\@file)) {
+      if (!($new || others(\@file, \@above)) && $witnessed == @file) {
         remember($_, 1) for @file;
         return 'ended', sprintf '%.0f', time - $quiet_since;
       }
     }
     if ($for_until) {
       if ($witnessed && !$told) { $told = 1; print "writing\n" }
-      return 'quiet' if !$witnessed && $now - $quiet_since >= $QUIET && $now - newest(\@file) >= $QUIET && !others(\@file, \%mine);
+      return 'quiet' if !$witnessed && $now - $quiet_since >= $QUIET && $now - newest(\@file) >= $QUIET && !others(\@file, \@above);
     }
     return 'limit' if $now >= $end;
     select undef, undef, undef, $end - $now < $TICK ? $end - $now : $TICK;
@@ -133,18 +138,6 @@ sub wait_for {
 }
 
 sub newest { my $m = 0; for (@{$_[0]}) { my $t = (Time::HiRes::stat($_->{path}))[9] // 0; $m = $t if $t > $m } $m }
-
-# A file without a seen writer is settled only when it is older than the job: then it is no part of its output.
-sub is_settled {
-  my ($file) = @_;
-  my ($first) = sort { $a <=> $b } map { $_->{start} } map { values %{$_->{seen}} } @$file;
-  for (@$file) {
-    next if %{$_->{seen}};
-    my $changed = (stat $_->{path})[9];
-    return 0 if !defined $changed || $changed >= $first;
-  }
-  return 1;
-}
 
 # Adds the processes that hold one of the files open for writing now. Returns how many are new, or -1 when it is a
 # process above this one.
@@ -159,7 +152,7 @@ sub scan {
         return -1 if $mine->{$pid};
         # the job: up to what this wait has in common with it, or to the program that starts jobs
         my @job;
-        for (lineage($pid)) { last if $mine->{$_->{pid}} || $_->{comm} =~ $ROOT || $_->{pid} == 1 || (@job && $_->{comm} =~ $AGENT); push @job, $_ }
+        for (lineage($pid)) { last if $mine->{$_->{pid}} || is_root($_) || (@job && is_agent($_)); push @job, $_ }
         $new += see($f, @job) if @job;
       }
     }
@@ -172,14 +165,16 @@ sub see {
   my ($f, @job) = @_;
   my $id = join ',', map { "$_->{pid}:$_->{start}:$_->{group}" } @job;
   return 0 if $f->{seen}{$id};
-  $f->{seen}{$id} = { job => \@job, start => $job[-1]{start}, host => $job[0]{comm} =~ $AGENT ? 1 : 0, folder => folder_of($job[0]{pid}) // '' };
+  $f->{seen}{$id} = { job => \@job, start => $job[-1]{start}, host => is_agent($job[0]) ? 1 : 0, folder => folder_of($job[0]{pid}) // '' };
   return 1;
 }
 
 # Processes that hold no file now but may write one later. Each becomes a writer that was seen. Returns how many.
 sub others {
-  my ($file, $mine) = @_;
-  my (%group, %folder, $first);
+  my ($file, $above) = @_;
+  my (%mine, %shell, %group, %folder, $first);
+  for (@$above[1 .. $#$above]) { last if ((arguments($_->{pid}))[0] // '') !~ /sh$/; $shell{$_->{pid}} = 1 }    # the shells this wait is in
+  $mine{$_->{pid}} = 1 for @$above;
   for my $seen (map { values %{$_->{seen}} } @$file) {
     next if $seen->{host};
     $group{$_->{group}} = 1 for grep { $_->{group} > 1 } @{$seen->{job}};
@@ -188,25 +183,60 @@ sub others {
   }
   my $new = 0;
   for my $pid (processes()) {
-    next if $mine->{$pid};
+    next if $mine{$pid};
     my $i = info($pid) or next;
-    next if $i->{comm} =~ $AGENT || $i->{comm} =~ $ROOT;
+    next if is_root($i) || is_agent($i);
+    my @args = arguments($pid) or next;
+    next if $args[0] =~ m{^/(?:System|usr/libexec)/} || only_reads(@args);
     my @line = lineage($pid);
-    # what this wait itself started, such as the rest of its pipe
-    my $orphan = !grep { $mine->{$_->{pid}} || $_->{comm} =~ $AGENT } @line;
-    my $left = defined $first && $i->{start} >= $first && $orphan && ($group{$i->{group}} || $folder{folder_of($pid) // ''});
-    for my $f (@$file) { $new += see($f, $i) if $left || names_file($pid, $f->{path}) }
+    my $related = grep { $shell{$_->{pid}} } @line;
+    if (!$related && defined $first) {
+      my @job;
+      for (@line) { last if is_agent($_) || is_root($_); push @job, $_ }
+      # an agent's own helpers (MCP servers) are started by no shell
+      my $by_shell = !(@job < @line && is_agent($line[@job])) || grep { (arguments($_->{pid}))[0] =~ /sh$/ } @job;
+      $related = $group{$i->{group}} || ($i->{start} >= $first - $BEFORE && $by_shell && is_near(scalar folder_of($pid), \%folder, $i->{start} >= $first && $args[0] !~ m{\.app/}));
+    }
+    for my $f (@$file) { $new += see($f, $i) if $related || names_file($pid, $f->{path}, @args) }
   }
   return $new;
 }
 
-# Whether the command line of a process, or the script it runs, names the file and does more than read.
+sub is_root { $_[0]{pid} == 1 || $_[0]{comm} =~ $ROOT }
+
+# An agent that was started for one task (claude -p, codex exec) is a job like any other.
+sub is_agent {
+  my ($i) = @_;
+  return $i->{comm} =~ $AGENT && !grep { /^(?:-p|--print|exec|run)$/ } arguments($i->{pid});
+}
+
+# Whether a folder is one of the job's, above it or below it. A daemon works in /, so there it counts when it is new.
+sub is_near {
+  my ($folder, $of_job, $is_new) = @_;
+  return $is_new if !defined $folder || $folder eq '/';
+  my $home = $ENV{HOME} // '/';
+  for (keys %$of_job) {
+    return 1 if $_ eq $folder;
+    my ($upper, $lower) = length $_ < length $folder ? ($_, $folder) : ($folder, $_);
+    return 1 if index($lower, "$upper/") == 0 && index("$home/", "$upper/") != 0 && $upper =~ m{^/[^/]+/[^/]+/};
+  }
+  return 0;
+}
+
+# Whether a process only looks at files, or waits for one as this one does.
+sub only_reads {
+  my @args = @_;
+  return 1 if grep { m{/waits/still\.pl$} } @args[0 .. ($#args > 3 ? 3 : $#args)];
+  my ($name) = $args[0] =~ m{([^/]+)$};
+  return 1 if defined $name && ($TAKES{$name} && $name ne 'sed' || $name =~ /^(?:less|more|sleep)$/);
+  my $text = shell_text(@args);
+  return defined $text && only_looks($text);
+}
+
+# Whether the command line of a process, or the script it runs, names the file.
 sub names_file {
-  my ($pid, $path) = @_;
+  my ($pid, $path, @args) = @_;
   my ($name) = $path =~ m{([^/]+)$};
-  my @args = arguments($pid) or return 0;
-  return 0 if $args[0] =~ m{^/(?:System|usr/libexec)/};
-  return 0 if grep { m{/waits/still\.pl$} } @args;    # another wait
   my $folder;
   my $is_it = sub {
     my ($text) = @_;
@@ -219,11 +249,7 @@ sub names_file {
     }
     return 0;
   };
-  my $text = join "\n", @args;
-  if ($is_it->($text)) {
-    my $command = shell_text(@args);
-    return 1 if !defined $command || !only_looks($command);
-  }
+  return 1 if $is_it->(join "\n", @args);
   for (grep { !/^-/ } @args[1 .. ($#args > 3 ? 3 : $#args)]) {
     $folder //= folder_of($pid) // last;
     my $script = m{^/} ? $_ : "$folder/$_";
@@ -424,18 +450,22 @@ sub command_of { shell_text(arguments($_[0])) }
 sub real { my $p = Cwd::abs_path($_[0]); defined $p && -f $p ? $p : undef }
 
 # The files that everything after the sleep (and the loop around it) reads, or nothing when it does anything else than
-# look at files: then time itself may matter. Any syntax this does not know means nothing, too. Also whether the loop
-# around the sleep can end only when one of these files changes.
+# look at files: then time itself may matter. Any syntax this does not know means nothing, too. Also the kind of loop:
+# 'for', 'endless' when it can only end if one of these files changes and the whole command does nothing but look, or
+# 'while' for any other.
 sub looks {
   my ($text) = @_;
   die if !defined $text || length $text > 20000;
   my $commands = parse($text);
-  my ($first) = grep { is_sleep($commands->[$_]) } 0 .. $#$commands;
-  die if !defined $first || $commands->[$first]{inside};
+  my @sleeps = grep { is_sleep($commands->[$_]) } 0 .. $#$commands;
+  die if !@sleeps || grep { $commands->[$_]{inside} } @sleeps;
+  my $first = $sleeps[0];
   my $loop = $commands->[$first]{loop}[0];
+  my %kinds = map { ($commands->[$_]{kind} || 'none') => 1 } @sleeps;
+  my $kind = keys %kinds == 1 && $kinds{none} ? '' : keys %kinds == 1 && $kinds{for} ? 'for' : 'while';
+  my $endless = $kind eq 'while' && @sleeps == 1 && only_looks($text);
   my %files;
   my $moved = 0;    # after a cd, only full paths are known
-  my $endless = defined $loop && $commands->[$first]{kind} ne 'for';
   for my $at (0 .. $#$commands) {
     my $c = $commands->[$at];
     my $in_loop = defined $loop && grep { $_ == $loop } @{$c->{loop}};
@@ -444,10 +474,10 @@ sub looks {
     $endless = 0 if $in_loop && ($c->{sets} || grep { $_->{unknown} } @{$c->{words}});
     next if is_sleep($c) || !@{$c->{words}};
     if ($c->{words}[0]{text} eq 'cd') { $moved = 1; next }
-    $endless = 0 if $in_loop && $c->{words}[0]{text} =~ /^(?:date|uptime)$/;
+    $endless = 0 if $in_loop && $c->{words}[0]{text} =~ /^(?:date|uptime|break|exit)$/;
     for (reads($c, $moved)) { $files{real($_) // die} = 1; die if -l $_ }
   }
-  return [sort keys %files], $endless;
+  return [sort keys %files], $endless ? 'endless' : $kind;
 }
 
 # Whether a shell text only looks at files, as another agent's wait for the same log does.
@@ -455,7 +485,7 @@ sub only_looks {
   my ($text) = @_;
   return eval {
     for my $c (@{parse($text)}) {
-      die if $c->{writes};
+      die if $c->{writes} || $c->{background};
       reads($c, 0) if @{$c->{words}} && !is_sleep($c) && $c->{words}[0]{text} ne 'cd';
     }
     1;
@@ -476,6 +506,7 @@ sub reads {
     # words, or how things stand now
   } elsif ($name eq '[' || $name eq '[[' || $name eq 'test') {
     # -f x, -s x and the like ask about a file; the rest compares text
+    die if grep { $_->{text} =~ /^-(?:nt|ot|ef)$/ } @args;
     while (@args) { my $a = shift @args; if ($a->{text} =~ /^-[a-zA-Z]$/ && $a->{text} !~ /^-[zn]$/ && @args) { push @files, known(shift @args) } }
   } elsif ($TAKES{$name}) {
     my $program = $name =~ /^(?:[ef]?grep|rg|sed|awk|jq)$/;    # the first word is a pattern, not a file

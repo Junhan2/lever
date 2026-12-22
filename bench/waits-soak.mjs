@@ -38,12 +38,19 @@ const SHAPES = {
   'a second job': () => `(echo a; ${nap()}) >> job.log & (${nap()}; ${late()})`,
   'a job that starts over': () => `(echo OLD; ${nap()}) > job.log; (${nap()}; ${nap()}; echo NEW > job.log; echo END >> job.log)`,
   queued: put => put('job.sh', `(echo a; ${nap()}) >> job.log & p=$!\n(while kill -0 $p 2>/dev/null; do /bin/sleep .2; done; ${late()}) ${quiet}\nwait $p\n`) && 'bash job.sh',
+  // from here on nothing on a command line or in a script says which file it is
+  'named in a config file': put => put('conf.json', '{"log":"job"}') && put('late.js', `const f=JSON.parse(require('fs').readFileSync('conf.json')).log+'.log';setTimeout(()=>require('fs').appendFileSync(f,'late\\nEND\\n'),${1500 + Math.floor(random() * 2000)})\n`) && `(echo a; ${nap()}) >> job.log & node late.js`,
+  'a second run': put => put('conf.json', '{"log":"job"}') && put('late.js', `const f=JSON.parse(require('fs').readFileSync('conf.json')).log+'.log';setTimeout(()=>require('fs').writeFileSync(f,'run 2\\nEND\\n'),${1000 + Math.floor(random() * 1500)})\n`) && `(echo run 1; ${nap()}) > job.log; ${nap(0.5)}; node late.js`,
+  'a worker and a server': put => put('job.sh', `export LOG_FILE=job.log\n(${nap()}; ${nap()}; echo worker >> $LOG_FILE; echo END >> $LOG_FILE) >/dev/null 2>&1 &\n${nap(0.3)}\n(echo api; ${nap()}) >> $LOG_FILE\n`) && 'bash job.sh',
+  'a detached server in a subfolder': put => put('job.js', `require('fs').mkdirSync('api',{recursive:true});console.log('start');require('child_process').spawn('node',['-e',"const f=['..','job'].join('/')+'.log';setTimeout(()=>require('fs').appendFileSync(f,'up\\\\nEND\\\\n'),2500)"],{cwd:'api',detached:true,stdio:'ignore'}).unref()\n`) && 'node job.js > job.log 2>&1',
   'left by a one-liner': () => `sh -c "echo a; ${nap()}; (${late()}) >/dev/null 2>&1 &" > job.log 2>&1; ${nap()}`,
 }
 const WAITS = [
   n => `sleep ${n}; tail -3 job.log`,
   n => `sleep ${n} && cat job.log | tail -5; ps -p 1 > /dev/null`,
   n => `for i in $(seq 1 ${n}); do grep -q '^END' job.log && break; sleep 1; done; tail -2 job.log`,
+  n => `until grep -q '^END' job.log; do sleep ${n}; done; sleep 2; tail -1 job.log; echo AFTER`,
+  n => `end=$(( $(date +%s) + ${n} )); while [ $(date +%s) -lt $end ]; do grep -q '^END' job.log && break; echo look; sleep 2; done; tail -1 job.log`,
   n => `L=job.log; for i in 1 2; do if grep -qi never "$L"; then break; fi; perl -e 'select(undef,undef,undef,${n})'; done; wc -l < "$L"`,
 ]
 
@@ -62,15 +69,27 @@ async function one() {
   const seconds = 2 + Math.floor(random() * 8)
   const wait = pick(WAITS)(seconds)
   const from = Date.now()
+  let output = ''
   const error = await new Promise(resolve => {
-    const child = spawn('bash', ['-c', wait], { cwd: dir, env, stdio: ['ignore', 'ignore', 'pipe'] })
+    const child = spawn('bash', ['-c', wait], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let said = ''
+    child.stdout.on('data', chunk => (output += chunk))
+    // a loop that waits for END is over at the latest when the job is
+    const limit = setTimeout(() => child.kill(), 30_000)
     child.stderr.on('data', chunk => (said += chunk))
-    child.on('close', () => resolve(said))
+    child.on('close', () => {
+      clearTimeout(limit)
+      resolve(said)
+    })
   })
   const took = (Date.now() - from) / 1000
   const then = text()
   totals.waits++
+  // every job ends with END, so a loop that waits for it must go on to what follows it
+  if (wait.startsWith('until') && !output.includes('AFTER')) {
+    totals.wrong++
+    console.log(JSON.stringify({ shape, job, wait, output, error }))
+  }
   if (!error.includes('sleep: back')) return
   for (let i = 0; i < 150 && !text().includes('END'); i++) await pause(100)
   await pause(300)

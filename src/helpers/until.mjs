@@ -24,8 +24,17 @@ class UntilError extends Error {
   }
 }
 
-// A question that asks about the time, or about what other runs left, can become true without a change in a file.
-const NOT_ONLY_FILES = /\b(?:Date|performance|hrtime|random|state|fetch)\b/
+const HELPERS = new Set('read grep exists ls glob JSON String Number Boolean Array Object Math parseInt parseFloat undefined NaN async await return const let if else typeof new true false null function in of'.split(' '))
+const DOUBT = 10_000 // how much longer a question is asked that may depend on more than files
+
+/** Whether a question can only depend on the files it looks at: it names nothing but lever's helpers, plain JavaScript
+ * and what it declares itself. */
+function isAboutFilesOnly(question) {
+  const text = String(question).replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\/(?:\\.|\[(?:\\.|[^\]])*\]|[^/\\\n])+\/[a-z]*/g, ' 0 ')
+  if (text.includes('`') || /\bMath\s*\.\s*random\b/.test(text)) return false
+  const own = new Set([...text.matchAll(/\b(?:const|let)\s+([\w$]+)|([\w$]+)\s*=>|\(([\w$,\s]*)\)\s*=>/g)].flatMap(match => (match[1] ?? match[2] ?? match[3]).split(/[,\s]+/)))
+  return [...text.matchAll(/(?<![.\w$])[A-Za-z_$][\w$]*(?!\s*:)/g)].every(([name]) => HELPERS.has(name) || own.has(name))
+}
 
 /** Whether an answer means yes. grep finding nothing gives [], and a command that failed gives a result object. */
 function isYes(value) {
@@ -78,8 +87,9 @@ export function createUntil(env) {
   }
 
   async function ask(question, run, limit, label) {
-    const dependsOnMore = NOT_ONLY_FILES.test(String(question))
+    const patience = isAboutFilesOnly(question) ? 0 : DOUBT
     let watch = null
+    let over = null // when nothing could write the files any more
     let last = null
     try {
       for (;;) {
@@ -100,8 +110,10 @@ export function createUntil(env) {
         }
         const cost = Date.now() - from
         const files = [...look.looked].filter(([, kind]) => kind === 'file').map(([file]) => file)
-        const onlyFiles = !dependsOnMore && files.length > 0 && files.length === look.looked.size && files.every(existsSync)
-        if (ended && onlyFiles && watch.files === files.join('\0')) {
+        const onlyFiles = files.length > 0 && files.length === look.looked.size && files.every(existsSync)
+        const isOver = ended && onlyFiles && watch.files === files.join('\0') && ![...run.busy].some(work => !work.label().startsWith('until'))
+        over = isOver ? over ?? Date.now() : null
+        if (isOver && Date.now() - over >= patience) {
           const ago = Number(watch.result[1])
           throw new UntilError(`this will never be true: nothing writes ${files.map(file => path.basename(file)).join(', ')} any more${ago > 1 ? ` (last change ${seconds(ago * 1000)} ago)` : ''}, and ${label} is still not true.\n${files.slice(0, 2).map(lastLines).join('\n')}`)
         }
@@ -112,7 +124,7 @@ export function createUntil(env) {
         if (onlyFiles) watch ??= watchWriters(files, limit.lift)
         const before = look.looked.size ? await stateOfAll(files) : ''
         const rested = Date.now() + Math.max(TICK, cost * REST)
-        const again = onlyFiles ? Infinity : Date.now() + Math.min(SLOWEST, Math.max(250, cost * REST, (Date.now() - limit.start) * LATE))
+        const again = ended ? Date.now() + 500 : onlyFiles && patience === 0 ? Infinity : Date.now() + Math.min(SLOWEST, Math.max(250, cost * REST, (Date.now() - limit.start) * LATE))
         for (;;) {
           env.check(run)
           const now = Date.now()
