@@ -31,14 +31,15 @@ const TEMPLATE_ESCAPES = { n: '\n', r: '\r', t: '\t', '\\': '\\', '`': '`', $: '
  * quotes and here-documents, where it would not, it is the quote.
  *
  * place says where a value lands: { quoted: null | '"' | "'" | "$'", heredoc: null | { end, literal, body }, comment,
- * line (of the here-document so far), backtick (inside ` `), unsure (the quotes cannot be told for certain) }. */
+ * line (of the here-document so far), backtick (inside ` `), nested (in any substitution), dollar (right after a $), unsure (the quotes cannot be told for certain) }. */
 function fillTemplate(parts, insert) {
   let quoted = null // the shell quote that is open
   let heredoc = null // the here-document that is open
   let comment = false
   let escaped = false // a backslash for the shell stands right before
   let unsure = false
-  const outer = [] // what was open around each open $( ) or ` `
+  let soft = false // the open " was written \", so the next \" closes it: every quote was escaped once too often
+  const outer = [] // what was open around each open $( ), ${ } or ` `
   const next = [] // here-documents that start after this line
   let line = '' // of the here-document
   let valued = false // a value is part of that line
@@ -56,11 +57,14 @@ function fillTemplate(parts, insert) {
     const top = outer.pop()
     if (top.by === '(' && CASE.test(out.slice(top.start))) unsure = true
     quoted = top.quoted
+    soft = top.soft
   }
   const enter = by => {
-    outer.push({ by, quoted, depth: -1, start: out.length })
-    quoted = null
+    outer.push({ by, quoted, soft, depth: -1, start: out.length })
+    if (by !== '{') quoted = null
+    soft = false
   }
+  const isArithmetic = each => each.by === '(' && out.startsWith('((', each.start)
   /** Adds one character that no backslash escapes, and moves the state over it. */
   const add = (c, following) => {
     const before = out
@@ -74,7 +78,8 @@ function fillTemplate(parts, insert) {
     if (quoted === "'" || quoted === "$'") {
       if (c === "'") quoted = null
     } else if (c === '`') top?.by === '`' ? leave() : enter('`')
-    else if (c === '$' && following === '(') enter('(')
+    else if (c === '$' && (following === '(' || following === '{')) enter(following)
+    else if (c === '}' && top?.by === '{' && quoted === top.quoted) leave()
     else if (quoted === '"') {
       if (c === '"') quoted = null
     } else if (c === '"' || c === "'") quoted = c === "'" && before.endsWith('$') ? "$'" : c
@@ -106,7 +111,10 @@ function fillTemplate(parts, insert) {
         const quote = char === '"' || char === "'"
         const text = code <= 0x10ffff ? String.fromCodePoint(code) : quote ? char : TEMPLATE_ESCAPES[char]
         if (after && text !== undefined) addPlain(text) // written as `\\\"`: the backslash for the shell is there already
-        else if (text === undefined || (quote && reads && !(char === "'" && quoted === '"'))) addPlain(whole)
+        else if (char === '"' && reads && (quoted === null || (quoted === '"' && soft))) {
+          soft = quoted === null
+          add(char)
+        } else if (text === undefined || (quote && reads && !(char === "'" && quoted === '"'))) addPlain(whole)
         else if (text === '\\') {
           addPlain(text)
           escaped = reads
@@ -130,13 +138,12 @@ function fillTemplate(parts, insert) {
         continue
       }
       // no last line, and not arithmetic: the shell may take the rest as the here-document
-      const inside = outer.at(-1)
-      if (doc && !(inside?.by === '(' && inside.depth > 0 && out.startsWith('((', inside.start))) unsure = true
+      if (doc && !outer.some(isArithmetic)) unsure = true
       add(c, raw[i + 1])
       i++
     }
     if (index < parts.length - 1) {
-      const text = insert(index, { quoted, heredoc, comment, line, backtick: outer.some(each => each.by === '`'), unsure: unsure || escaped || outer.some(each => each.by === '(' && CASE.test(out.slice(each.start))) })
+      const text = insert(index, { quoted, heredoc, comment, line, backtick: outer.some(each => each.by === '`'), nested: outer.length > 0, dollar: /(^|[^\\])(\\\\)*\$$/.test(out), unsure: unsure || escaped || outer.some(each => (each.by === '{' && each.quoted) || isArithmetic(each)) || outer.some(each => each.by === '(' && CASE.test(out.slice(each.start))) })
       out += text
       escaped = false
       if (heredoc) {
@@ -158,23 +165,29 @@ const endError = ({ end }) => new Error(`$: a value makes the line ${end}, which
 
 /** A value as text that means exactly that value where it lands in the command. Where that cannot be told, it throws:
  * a guess could run part of the value as a command. */
-function placed(value, { quoted, heredoc, comment, line, backtick, unsure }) {
+function placed(value, { quoted, heredoc, comment, line, backtick, nested, dollar, unsure }) {
   const list = Array.isArray(value)
   const plain = list ? value.map(quote).join(' ') : quote(value)
-  if (process.platform === 'win32' || !(quoted || heredoc || comment || backtick || unsure)) return plain
+  if (process.platform === 'win32' || !(quoted || heredoc || comment || backtick || dollar || unsure)) return plain
   const text = list ? value.join(' ') : String(value ?? '')
+  if (dollar && !comment && quoted !== "'" && quoted !== "$'" && !heredoc?.literal && !/^[A-Za-z_]\w*$/.test(text)) {
+    throw new Error('$: a $ stands right before this value, and the shell would read the two together. For a dollar sign, put it in the value')
+  }
   if (backtick && /[\\$`]/.test(text)) unsure = true // the shell reads backslashes once more inside ` `
   if (comment) return text.replace(/[^\w@%+=:,./-]+/g, ' ')
   if (heredoc) {
     if ((line + text).split('\n').slice(0, -1).some(each => isEnd(heredoc, each))) throw endError(heredoc)
-    if (SAFE.test(text) || (heredoc.literal && !unsure)) return text
+    if (SAFE.test(text)) return text
+    // macOS's bash reads quotes and brackets of a here-document inside $( ) as if they were outside it
+    if (nested && /['"`()\\]|\$\{/.test(text)) unsure = true
+    if (heredoc.literal && !unsure) return text
     if (unsure || /(^|[^\\])(\\\\)*(\$\(|`)/m.test(heredoc.body + line) || /(^|[^\\])(\\\\)*\\$/.test(line)) unsure = true
     else return text.replace(/[\\$`]/g, '\\$&')
   }
   if (SAFE.test(text)) return quoted ? text : plain
-  if (unsure) throw new Error('$: this value stands right after a backslash, in ` `, in a here-document without its last line, or in $( ) with a case statement or inside a here-document, where its quoting is not certain. Run the inner command on its own first, or pass the value with .env({ NAME: value }) and write "$NAME"')
+  if (unsure) throw new Error('$: this value stands right after a backslash, in ` `, in a here-document without its last line, or in $( ) with a case statement or inside a here-document, where its quoting is not certain. Give the value to the command directly (git commit -m ${message}), or use .env({ NAME: value }) and "$NAME"')
   if (!quoted) return plain
-  if (text === '') return text
+  if (text === '') return `${quoted.at(-1)}${quoted}` // not nothing: what stands around it must not join
   // the open quote is closed, the value stands in its own, and the quote opens again
   return `${quoted.at(-1)}${quote(text)}${quoted}`
 }

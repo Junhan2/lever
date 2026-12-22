@@ -201,3 +201,19 @@ EOF`, /end the here-document/)
 ${x}
 EOF`.text(), `  EOF\n${x}`)
 })
+
+test('commit messages, expansions, dollars and quotes escaped once too often', { skip: process.platform === 'win32' }, async () => {
+  const $ = createShell(makeEnv(project()))
+  const commit = message => $`echo "$(cat <<'EOF'
+${message}
+EOF
+)"`
+  assert.equal(await commit('fix: two bugs #12\n\n- first, done').text(), 'fix: two bugs #12\n\n- first, done')
+  assert.throws(() => commit("fix: don't crash\n1) run `echo RAN`"), /git commit -m/)
+  assert.throws(() => $`F="/a b/c"; echo "\${F#${'/a b'}/}"`, /not certain/)
+  assert.throws(() => $`echo $((1 + ${'$(echo 1)'}))`, /not certain/)
+  assert.equal(await $`echo $((1 + ${2}))`.text(), '3')
+  assert.equal(await $`F="/a b/c"; echo \${F#${'/a b'}/} "\${F%/c}" ${'x y'}`.text(), 'c /a b x y')
+  assert.throws(() => $`echo "costs $${50}"`, /stands right before/)
+  assert.equal(await $`printf '%s,' \"key: a  b\" "say \"hi\"" x`.text(), 'key: a  b,say "hi",x,')
+})
