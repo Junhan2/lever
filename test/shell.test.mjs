@@ -176,7 +176,19 @@ test('a value is never read as a command, and where its quoting is not certain t
   assert.equal(await $`printf %s "\\\$(a" "${x}"`.text(), `$(a${x}`)
   assert.equal(await $`printf %s \x27a ${x}\x27`.text(), `a ${x}`)
   assert.equal(await $`printf '%s,' a\ #b ${x}`.text(), `a #b,${x},`)
-  assert.equal(await $`printf %s "\`echo k # c\` ${x}"`.text(), `k ${x}`)
+  assert.equal(await $`printf %s "\`echo k\` ${x}"`.text(), `k ${x}`)
+  for (const make of [() => $`printf %s "\`echo k # c\` ${x}"`, () => $`cat <<EOF # ${x}`]) assert.throws(make, /not certain/)
+  assert.equal(await $`echo ok \\
+ # ${'\necho RAN'}`.text(), 'ok')
+  assert.throws(() => $`cat \\<<<EOF
+${'\nEOF\necho RAN'}`, /here-document/)
+  assert.equal(await $`printf %s \\$'a\\'${'$(echo RAN)'}`.text(), '$a\\$(echo RAN)')
+  assert.throws(() => $`echo $$'a\\'${x}`, /not certain/)
+  assert.equal(await $`echo a |# ${'\ntouch x'}
+cat`.text(), 'a')
+  assert.equal(await $`# a \\
+# ${'\necho RAN'}
+echo ok`.text(), 'ok')
   assert.throws(() => $`cat <<EOF
 $(printf %s ${x})
 EOF`, /not certain/)
@@ -276,6 +288,19 @@ EOF`, /end the here-document/)
 ${'a b'}
 EOF`, () => $`echo "$\
 {X:-${'a b'}}"`]) assert.throws(make, /not certain/)
+  for (const make of [() => $`echo "$\\
+(printf %s ${'a b'})"`, () => $`echo "$\\\n(printf %s ${'a b'})"`, () => $`cat <\\
+<EOF
+${'a b'}
+EOF`, () => $`echo ${$.raw('"$\\\n(printf %s')} ${'a b'})"`, () => $`cat <<EOF
+a\\
+EOF
+${'a b'}
+EOF`]) assert.throws(make, /not certain/)
+  assert.equal(await $`printf '%s,' \\
+  ${'a b'} \\\n "c \\
+d" \\
+# ${'x\necho RAN'}`.text(), 'a b,c d,')
   assert.equal(await $`echo a \\\
 # ${'x\necho RAN'}`.text(), 'a \\')
   assert.equal(await $`printf %s 'a \

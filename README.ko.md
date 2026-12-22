@@ -291,6 +291,7 @@ Claude Code 는 v2.1.323(2026년 11월)에서 실험 기능 Code Mode 를 넣었
 ```sh
 npm test                       # 단위 시험과 stdio 시험
 npm run edge                   # 실제 서버에 엣지케이스 67개를 돌림. 모델 없음
+node bench/shell-fuzz.mjs      # 무작위 셸 문법에 악성 값을 넣는 검사. 하나도 실행되면 안 됩니다
 npm run bench                  # 모델 없이 재는 측정
 npm run stress -- --model haiku --repeats 3    # 실제 Claude Code 로 여러 단계 과제 11개를 잼. 본인 Claude Code 계정을 씀
 node bench/stress/terminal.mjs --model haiku    # 같은 과제를 터미널 세션에서 잼. Claude Code 의 Code Mode 포함, tmux 필요
