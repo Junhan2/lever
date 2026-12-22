@@ -185,10 +185,10 @@ Claude Code (Haiku) was asked to wait for a build that somebody else had started
 
 | | Seconds until the answer |
 | :- | :- |
-| Before | 51, 571, 575, 588, 656 |
-| With `lever waits on` | 45, 50, 55, 61, 61 |
+| Before | 43, 43, 49, 462, 569 |
+| With `lever waits on` | 45, 48, 49, 51, 52 |
 
-When a build succeeds and the model waits with a good loop, there is no difference.
+In three such rounds with builds of this version, 8 of the 15 runs before took more than seven minutes; none of the 15 with it did. When a build succeeds and the model waits with a good loop, there is no difference.
 
 A sleep returns early only when all of this holds: it saw a process write the file; that process and the scripts above it have ended; nothing else that this shell started runs; nothing runs that a shell started since shortly before the job in the same folder, or in one above or below it; and no process names the file on its command line or in its script. What only looks at files does not count. In every other case it sleeps as long as it was told to. `node bench/waits-soak.mjs` starts random jobs of nineteen kinds and compares the file at the early return with the file at the end.
 
