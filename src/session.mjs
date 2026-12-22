@@ -52,7 +52,7 @@ export function createSession(config, events = {}) {
       logsDropped: 0,
       steps: [],
       notes: [],
-      busy: new Set(), // helper calls still working: { label(), long, done }
+      busy: new Set(), // helper calls still working: { label(), long, waits, done }
       loose: new Set(), // helper calls whose result nobody has awaited yet (see exists)
       journal: new Map(),
       bytesIn: 0,
@@ -74,6 +74,10 @@ export function createSession(config, events = {}) {
   }
 
   const outside = newRun('0') // for helpers called after their run has been forgotten
+  const alive = run => {
+    if (run.signal.aborted) throw new RunStopped(`run ${run.id} was stopped (${run.signal.reason ?? 'stopped'})`)
+    return run
+  }
   const env = {
     projectDir: config.projectDir,
     guard: createGuard({ projectDir: config.projectDir, hooks: config.hooks, guards: config.guards }),
@@ -82,11 +86,7 @@ export function createSession(config, events = {}) {
     history,
     onChild: events.onChild,
     waits: config.waits !== 'off' && canWatch ? WAITS_DIR : null,
-    run() {
-      const run = als.getStore() ?? outside
-      if (run.signal.aborted) throw new RunStopped(`run ${run.id} was stopped (${run.signal.reason ?? 'stopped'})`)
-      return run
-    },
+    run: () => alive(als.getStore() ?? outside),
   }
 
   const $ = createShell(env)
@@ -99,9 +99,7 @@ export function createSession(config, events = {}) {
     onChild: events.onChild,
     onWait: (run, waiting) => events.onWait?.(run.id, waiting),
     timeoutMs: config.timeoutMs,
-    check(run) {
-      if (run.signal.aborted) throw new RunStopped(`run ${run.id} was stopped (${run.signal.reason ?? 'stopped'})`)
-    },
+    check: alive,
   })
   const mcp = events.mcp?.({
     ...env,
@@ -115,10 +113,10 @@ export function createSession(config, events = {}) {
   })
 
   /** A helper whose calls count as work of their run until they end. */
-  const tracked = (name, fn, long = false) => async (...args) => {
+  const tracked = (name, fn, kind = {}) => async (...args) => {
     const run = als.getStore() ?? outside
     const promise = fn(...args)
-    const work = { label: () => `${name} ${short(args[0]?.file ?? args[0]?.path ?? args[0] ?? '', 40)}`.trim(), long, done: promise }
+    const work = { label: () => `${name} ${short(args[0]?.file ?? args[0]?.path ?? args[0] ?? '', 40)}`.trim(), done: promise, ...kind }
     run.busy.add(work)
     // awaited here, not chained: the error keeps the line of the call, and one that nobody handles is still reported
     try {
@@ -250,7 +248,7 @@ export function createSession(config, events = {}) {
     undo: tracked('undo', files.undo),
     glob: tracked('glob', search.glob),
     grep: tracked('grep', search.grep),
-    until: tracked('until', until, true),
+    until: tracked('until', until, { long: true, waits: true }),
     mcp,
     jobs,
     state: {},

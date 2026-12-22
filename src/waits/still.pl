@@ -5,29 +5,35 @@
 #   - nothing related to them runs: nothing of their process group, nothing else that this shell started, and nothing
 #     that a shell started since shortly before the job in the same folder, or in one above or below it;
 #   - no process names the file, on its command line or in the script it runs.
-# What only looks at files does not count. In every other case it sleeps as long as it was told to.
+# What only looks at files does not count. In every other case it sleeps as long as it was told to, also where it is kept
+# from seeing other processes (a sandbox).
 #
 #   still.pl SECONDS                in place of sleep: reads the command it is part of to learn which files are looked at
 #                                   next
 #   still.pl --still LIMIT FILE...  for lever's until(): prints "writing" when it sees a writer, then "ended" when nothing
-#                                   can write the files any more; "quiet" when nobody wrote for a while; "limit" when time
-#                                   is up
+#                                   can write the files any more; before that "left NAME" when the job has ended and only
+#                                   something related to it still runs, such as a server in the same folder; "quiet" when
+#                                   nobody was seen writing; "limit" when time is up or nothing can be told
 #
 # Perl, because it is there on macOS and Linux, starts in a few milliseconds, and can ask the kernel directly (proc_info
 # on macOS, /proc on Linux) which process holds a file.
 use strict;
-use Time::HiRes qw(time);
+use Time::HiRes qw(time alarm);
 use Cwd ();
 use Fcntl qw(O_WRONLY O_CREAT O_APPEND O_EXCL O_NOFOLLOW);
 
+our $asked;    # what arguments() gave during one look at all processes
 my $MAC = $^O eq 'darwin';
 my $TICK = 0.1;
 my $QUIET = 5;              # seconds without a writer or a change, for "quiet"
+my $ALONE = 10;             # seconds without a change while only related processes run, for "left"
+my $GRACE = 30;             # seconds an endless loop is given for a new job to start
 my $FRESH = 180;            # how long what one sleep saw counts for the next command
 my $LOOK_AGAIN = 5;         # how long a loop may rely on the last full look
 my $BIG = 1024 * 1024;      # scripts larger than this are not read
 my $MEMORY = ($ENV{TMPDIR} || '/tmp') . "/lever-waits-$<";
-my $BEFORE = 600;           # seconds; what started longer than this before the job is taken as no part of it
+my $ARGS_MAX = 1024 * 1024;    # what one process may be started with
+my $BEFORE = 60;            # seconds; what started longer than this before the job is taken as no part of it
 # Programs that start jobs and live on: a job's own scripts are looked for up to one of these.
 my $AGENT = qr/^(?:claude|codex|grok|gemini|opencode|cursor|cursor-agent|tmux|tmux: .*|screen|login|sshd|sshd-session|terminal|iterm2|ghostty|code|code helper.*|electron)$/i;
 my $ROOT = qr/^(?:launchd|systemd|init)/;
@@ -46,24 +52,30 @@ my $start = time;
 my ($files, $loop) = defined $seconds && $seconds >= 2 ? eval { looks(command_of(getppid())) } : ();
 exec '/bin/sleep', @ARGV or exit 1 if !$files || !@$files;
 my $mark = "$MEMORY/told-" . getppid() . '-' . (info(getppid()) || { start => 0 })->{start};
-eval { watch() };    # whatever goes wrong in there, the time is slept
+# whatever goes wrong in there, the time is slept, and a look at a busy machine does not make it longer
+eval {
+  local $SIG{ALRM} = sub { die };
+  alarm $start + $seconds - time;
+  watch();
+};
+alarm 0;
 my $left = $start + $seconds - time;
 exec '/bin/sleep', sprintf '%.3f', $left if $left > 0;
 exit 0;
 
 sub watch {
-  if ($loop && $loop ne 'for' && -e $mark) {
-    # It was told that nothing changes any more, looked again, and goes on. A loop that only looks cannot end then; any
-    # other waits for something else as well.
-    if ($loop eq 'endless' && (wait_for($files, $seconds, 0))[0] eq 'ended') {
-      print STDERR "sleep: this loop can never end: ", names($files), " will not change any more, and what it waits for is not there. It was stopped\n";
-      kill 'TERM', getppid();
-      exit 1;
-    }
-  } elsif ((wait_for($files, $seconds, 0))[0] eq 'ended') {
-    told(time - $start);
-    exit 0;
+  # It was told that nothing changes any more, looked again, and goes on. A loop that only looks cannot end then, unless a
+  # new job starts; any other waits for something else as well.
+  my $told = $loop && $loop ne 'for' && (stat $mark)[9];
+  return if $told && ($loop ne 'endless' || time - $told < $GRACE);
+  return if (wait_for($files, $seconds, 0))[0] ne 'ended';
+  if ($told) {
+    print STDERR "sleep: stopped this loop: what wrote ", names($files), " has ended, and what the loop waits for is not in it. Start it again if a new job will write there\n";
+    kill 'TERM', getppid();
+    exit 1;
   }
+  told(time - $start);
+  exit 0;
 }
 
 sub duration {
@@ -103,14 +115,17 @@ sub wait_for {
   my @above = lineage($$);
   my %mine = map { $_->{pid} => 1 } @above;
   my @file = map { my ($seen, $settled) = remembered($_); { path => $_, seen => $seen, settled => $settled } } @$files;
-  my ($next_scan, $gap, $quiet_since, $last, $told) = (0, 1, time, '', 0);
+  my ($next_scan, $gap, $quiet_since, $last, $told, $left) = (0, 1, time, '', 0, '');
+  my $parent = getppid();
   while (1) {
     my $now = time;
+    return 'limit' if $for_until && getppid() != $parent;    # lever has gone
     my $state = join ' ', map { state_of($_->{path}) } @file;
     my $alive = grep { my $f = $_; grep { alive($_, $f->{path}) } values %{$f->{seen}} } @file;
     if ($state ne $last) { ($last, $quiet_since) = ($state, $now); $next_scan = $now if $next_scan > $now + 1 }
     # while a known writer runs there is nothing else to find out
-    if (!$alive && $now >= $next_scan) {
+    my $look = !$alive && $now >= $next_scan;
+    if ($look) {
       my $new = scan(\@file, \%mine);
       return 'limit' if $new < 0;    # the wait's own command writes the file: nothing can be told
       $alive ||= $new;
@@ -118,7 +133,7 @@ sub wait_for {
       $next_scan = $now + ($gap > 30 ? 30 : $gap);
     }
     my $witnessed = grep { %{$_->{seen}} } @file;
-    if ($witnessed && !$alive) {
+    if ($witnessed && !$alive && ($look || $witnessed == @file)) {
       return 'ended', 0 if !grep { !$_->{settled} } @file;    # found out a moment ago, for this same command
       # one more look at who holds the files, and at who else could write them later
       my $new = scan(\@file, \%mine);
@@ -130,6 +145,11 @@ sub wait_for {
     }
     if ($for_until) {
       if ($witnessed && !$told) { $told = 1; print "writing\n" }
+      my @maybe = grep { $_->{maybe} && alive($_) } map { values %{$_->{seen}} } @file;
+      if (@maybe && @maybe == grep { my $f = $_; grep { alive($_, $f->{path}) } values %{$f->{seen}} } @file and $now - $quiet_since >= $ALONE) {
+        my $name = "left " . (arguments($maybe[0]{job}[0]{pid}))[0];
+        print +($left = $name), "\n" if $name ne $left;
+      }
       return 'quiet' if !$witnessed && $now - $quiet_since >= $QUIET && $now - newest(\@file) >= $QUIET && !others(\@file, \@above);
     }
     return 'limit' if $now >= $end;
@@ -144,9 +164,11 @@ sub newest { my $m = 0; for (@{$_[0]}) { my $t = (Time::HiRes::stat($_->{path}))
 sub scan {
   my ($file, $mine) = @_;
   my %by;
+  my @all = processes();
+  return -1 if !grep { $_ == $$ } @all;    # it cannot even see itself
   for (@$file) { my @s = stat $_->{path} or next; push @{$by{"$s[0]:$s[1]"}}, $_ }
   my $new = 0;
-  for my $pid (processes()) {
+  for my $pid (@all) {
     for my $key (held($pid)) {
       for my $f (@{$by{$key} || []}) {
         return -1 if $mine->{$pid};
@@ -163,15 +185,21 @@ sub scan {
 
 sub see {
   my ($f, @job) = @_;
-  my $id = join ',', map { "$_->{pid}:$_->{start}:$_->{group}" } @job;
+  my $id = id_of(@job);
   return 0 if $f->{seen}{$id};
-  $f->{seen}{$id} = { job => \@job, start => $job[-1]{start}, host => is_agent($job[0]) ? 1 : 0, folder => folder_of($job[0]{pid}) // '' };
+  # an agent that a script started is a part of that script
+  my $host = is_agent($job[0]) && !grep { is_script($_->{pid}) } @job[1 .. $#job];
+  $f->{seen}{$id} = { job => \@job, host => $host ? 1 : 0, folder => folder_of($job[0]{pid}) // '' };
   return 1;
 }
+
+# Whether a process is a shell that runs a script or a command, not one that somebody types into.
+sub is_script { my @args = arguments($_[0]); return @args > 1 && $args[0] =~ /sh$/ && grep { !/^-/ || /^-\w*c$/ } @args[1 .. $#args] }
 
 # Processes that hold no file now but may write one later. Each becomes a writer that was seen. Returns how many.
 sub others {
   my ($file, $above) = @_;
+  local $asked = {};
   my (%mine, %shell, %group, %folder, $first);
   for (@$above[1 .. $#$above]) { last if ((arguments($_->{pid}))[0] // '') !~ /sh$/; $shell{$_->{pid}} = 1 }    # the shells this wait is in
   $mine{$_->{pid}} = 1 for @$above;
@@ -179,7 +207,13 @@ sub others {
     next if $seen->{host};
     $group{$_->{group}} = 1 for grep { $_->{group} > 1 } @{$seen->{job}};
     $folder{$seen->{folder}} = 1 if $seen->{folder} ne '';
-    $first = $seen->{start} if !defined $first || $seen->{start} < $first;
+    next if $seen->{maybe};
+    my $began = $seen->{job}[-1]{start};
+    $first = $began if !defined $first || $began < $first;
+  }
+  if (!defined $first) {    # nobody was seen writing: what a shell runs in the files' own folder
+    $first = 0;
+    for (@$file) { my ($dir) = $_->{path} =~ m{^(.+)/}; $folder{$dir} = 1 if defined $dir }
   }
   my $new = 0;
   for my $pid (processes()) {
@@ -190,17 +224,28 @@ sub others {
     next if $args[0] =~ m{^/(?:System|usr/libexec)/} || only_reads(@args);
     my @line = lineage($pid);
     my $related = grep { $shell{$_->{pid}} } @line;
-    if (!$related && defined $first) {
+    my $surely = $related || names_any($pid, $file, \%folder, @args);
+    if (!$surely) {
       my @job;
       for (@line) { last if is_agent($_) || is_root($_); push @job, $_ }
       # an agent's own helpers (MCP servers) are started by no shell
       my $by_shell = !(@job < @line && is_agent($line[@job])) || grep { (arguments($_->{pid}))[0] =~ /sh$/ } @job;
-      $related = $group{$i->{group}} || ($i->{start} >= $first - $BEFORE && $by_shell && is_near(scalar folder_of($pid), \%folder, $i->{start} >= $first && $args[0] !~ m{\.app/}));
+      $surely = $group{$i->{group}};
+      $related = $surely || ($i->{start} >= $first - $BEFORE && $by_shell && is_near(scalar folder_of($pid), \%folder, $i->{start} >= $first && $args[0] =~ m{(?:^|/)(?:python|node|ruby|perl|java|php|bun|deno|\w*sh$)}));
     }
-    for my $f (@$file) { $new += see($f, $i) if $related || names_file($pid, $f->{path}, @args) }
+    next if !$surely && !$related;
+    for my $f (@$file) {
+      next if !see($f, $i);
+      $new++;
+      $f->{seen}{id_of($i)}{maybe} = 1 if !$surely;
+    }
   }
   return $new;
 }
+
+sub names_any { my ($pid, $file, $of_job, @args) = @_; return grep { names_file($pid, $_->{path}, $of_job, @args) } @$file }
+
+sub id_of { join ',', map { "$_->{pid}:$_->{start}:$_->{group}" } @_ }
 
 sub is_root { $_[0]{pid} == 1 || $_[0]{comm} =~ $ROOT }
 
@@ -210,7 +255,8 @@ sub is_agent {
   return $i->{comm} =~ $AGENT && !grep { /^(?:-p|--print|exec|run)$/ } arguments($i->{pid});
 }
 
-# Whether a folder is one of the job's, above it or below it. A daemon works in /, so there it counts when it is new.
+# Whether a folder is one of the job's, above it or below it. A script that made itself a daemon works in /, so
+# there it counts when it is new.
 sub is_near {
   my ($folder, $of_job, $is_new) = @_;
   return $is_new if !defined $folder || $folder eq '/';
@@ -235,8 +281,8 @@ sub only_reads {
 
 # Whether the command line of a process, or the script it runs, names the file.
 sub names_file {
-  my ($pid, $path, @args) = @_;
-  my ($name) = $path =~ m{([^/]+)$};
+  my ($pid, $path, $of_job, @args) = @_;
+  my ($dir, $name) = $path =~ m{^(.*)/([^/]+)$};
   my $folder;
   my $is_it = sub {
     my ($text) = @_;
@@ -244,7 +290,9 @@ sub names_file {
       my $before = $1;
       next if $before =~ m{[\w.-]$};    # another name that ends like this one
       $folder //= folder_of($pid) // return 1;
-      my $full = $before =~ m{^/} ? "$before$name" : $before =~ /[\$~*]/ ? return 1 : "$folder/$before$name";
+      my $full = $before =~ m{^/} ? "$before$name" : "$folder/$before$name";
+      # a variable in the path: it may be this file when the process works where the job does
+      if ($before =~ /[\$~*]/) { return 1 if is_near($folder, { %$of_job, $dir => 1 }, 0); next }
       return 1 if (real($full) // $full) eq $path;
     }
     return 0;
@@ -307,7 +355,7 @@ sub remember {
   # what is settled is told to this command only: for the next one, a new job may write the same file
   unlink $name if $settled;
   my $first = $settled ? state_of($f->{path}) : '-';
-  touch($settled ? "$name-" . getppid() : $name, join "\n", $first, map { my $s = $_; join "\t", $s->{host}, join(' ', map { "$_->{pid}:$_->{start}:$_->{group}" } @{$s->{job}}), $s->{folder} } values %{$f->{seen}});
+  touch($settled ? "$name-" . getppid() : $name, join "\n", $first, map { my $s = $_; join "\t", $s->{maybe} ? 2 : $s->{host}, join(' ', map { "$_->{pid}:$_->{start}:$_->{group}" } @{$s->{job}}), $s->{folder} } values %{$f->{seen}});
 }
 
 sub remembered {
@@ -324,7 +372,7 @@ sub remembered {
   for my $line (@lines) {
     my ($host, $job, $folder) = split /\t/, $line, 3;
     my @job = map { my ($p, $s, $g) = split /:/; { pid => $p, start => $s, group => $g } } split ' ', $job;
-    $seen{join ',', split ' ', $job} = { job => \@job, start => $job[-1]{start}, host => $host, folder => $folder // '' } if @job;
+    $seen{join ',', split ' ', $job} = { job => \@job, host => $host == 1, maybe => $host == 2, folder => $folder // '' } if @job;
   }
   return \%seen, $settled;
 }
@@ -416,11 +464,18 @@ sub lineage {
 
 sub arguments {
   my ($pid) = @_;
+  return $asked ? @{$asked->{$pid} //= [ask_arguments($pid)]} : ask_arguments($pid);
+}
+
+my $answer;
+sub ask_arguments {
+  my ($pid) = @_;
   if ($MAC) {
-    my ($mib, $buffer, $size) = (pack('l3', 1, 49, $pid), "\0" x 1048576, pack('Q', 1048576));    # KERN_PROCARGS2
-    return if syscall(202, $mib, 3, $buffer, $size, 0, 0) != 0;
-    my $count = unpack 'l', $buffer;
-    my $text = substr $buffer, 4, unpack('Q', $size) - 4;
+    $answer //= "\0" x $ARGS_MAX;    # filled again by each call
+    my ($mib, $size) = (pack('l3', 1, 49, $pid), pack('Q', $ARGS_MAX));    # KERN_PROCARGS2
+    return if syscall(202, $mib, 3, $answer, $size, 0, 0) != 0;
+    my $count = unpack 'l', $answer;
+    my $text = substr $answer, 4, unpack('Q', $size) - 4;
     $text =~ s/^[^\0]*\0+//;
     return (split /\0/, $text, -1)[0 .. $count - 1];
   }
@@ -614,8 +669,8 @@ sub parse {
     if ($text =~ /\G&/gc) { $c->{background} = 1; $close->(0); next }
     if ($text =~ /\G([()])/gc) { my $p = $1; $close->(0); $inside += $p eq '(' ? 1 : -1; $fresh->(0); if ($p eq ')' && $text =~ /\G[ \t]*&(?!&)/) { $c->{background} = 1; push @commands, $c } next }
     my $w = $word->();
+    my $t = $w->{text};
     if (!@{$c->{words}} && !$w->{quoted}) {
-      my $t = $w->{text};
       if ($t =~ /^(?:while|until)$/) { push @loops, ++$loops; push @kinds, $t; $fresh->(0); next }
       if ($t =~ /^(?:if|then|elif|else|do|fi|!|\{|\})$/) { $close->(0); next }
       if ($t eq 'done') { die if !@loops; pop @loops; pop @kinds; $fresh->(0); next }
@@ -629,13 +684,9 @@ sub parse {
         next;
       }
       die if $t =~ /^(?:case|function|select|coproc|time)$/ || $text =~ /\G[ \t]*\(\)/;
-      if ($t =~ /^([A-Za-z_]\w*)=(.*)$/s) {
-        # a second value, or one set inside a loop, is not known here
-        $var{$1} = $w->{unknown} || @loops || exists $var{$1} ? undef : $2;
-        $c->{sets} = 1;
-        next;
-      }
-    } elsif (!@{$c->{words}} && $w->{text} =~ /^([A-Za-z_]\w*)=(.*)$/s) {
+    }
+    if (!@{$c->{words}} && $t =~ /^([A-Za-z_]\w*)=(.*)$/s) {
+      # a second value, or one set inside a loop, is not known here
       $var{$1} = $w->{unknown} || @loops || exists $var{$1} ? undef : $2;
       $c->{sets} = 1;
       next;

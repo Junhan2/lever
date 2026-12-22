@@ -2,7 +2,7 @@
 // and asks again when one of them changes, so the answer comes when it is there, and nothing runs in between. When what
 // writes those files has ended and the answer is still no, it can never be yes, and until says so at once.
 import { spawn } from 'node:child_process'
-import { existsSync, promises as fs, readFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, promises as fs, readSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isShellResult, render, seconds, short } from '../format.mjs'
@@ -16,6 +16,7 @@ const TICK = 50 // how often the files' size and time are looked at
 const REST = 10 // a look that takes a second is followed by ten seconds of rest, so waiting never loads the machine
 const LATE = 0.05 // what cannot be watched is asked again before the wait is this much longer
 const SLOWEST = 15_000
+const END = 64 * 1024
 
 class UntilError extends Error {
   constructor(message) {
@@ -25,6 +26,7 @@ class UntilError extends Error {
 }
 
 const HELPERS = new Set('read grep exists ls glob JSON String Number Boolean Array Object Math parseInt parseFloat undefined NaN async await return const let if else typeof new true false null function in of'.split(' '))
+const BESIDE = 20_000 // how long a question is asked on when its job has ended and only something beside it still runs
 const DOUBT = 10_000 // how much longer a question is asked that may depend on more than files
 
 /** Whether a question can only depend on the files it looks at: it names nothing but lever's helpers, plain JavaScript
@@ -53,7 +55,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 /** env: { als, run(), files, onChild(pid, added), onWait(run, waiting), timeoutMs } */
 export function createUntil(env) {
   /** Watches the processes that write the files. `result` becomes ['ended', seconds since the last change] or
-   * ['quiet']; `onWriting` is called when a process is seen writing. */
+   * ['quiet']; `left` names what still runs beside a job that ended; `onWriting` is called when a writer is seen. */
   function watchWriters(files, onWriting) {
     const watch = { files: files.join('\0'), result: null, stop() {} }
     if (!canWatch) return watch
@@ -63,6 +65,7 @@ export function createUntil(env) {
     child.stdout.on('data', chunk => {
       for (const line of String(chunk).trim().split('\n')) {
         if (line === 'writing') onWriting()
+        else if (line.startsWith('left ')) [watch.left, watch.leftAt] = [line.slice(5), Date.now()]
         else watch.result = line.split(' ')
       }
     })
@@ -77,10 +80,21 @@ export function createUntil(env) {
   }
   const stateOfAll = async files => (await Promise.all(files.map(stateOf))).join(' ')
 
+  function endOf(file) {
+    const fd = openSync(file)
+    try {
+      const { size } = fstatSync(fd)
+      const end = Buffer.alloc(Math.min(size, END))
+      return end.toString('utf8', 0, readSync(fd, end, 0, end.length, size - end.length))
+    } finally {
+      closeSync(fd)
+    }
+  }
+
   /** The end of a file, for the message that says why a wait is over. */
   function lastLines(file) {
     try {
-      return readFileSync(file, 'utf8').trimEnd().split('\n').slice(-4).map(line => `  ${short(line, 200)}`).join('\n')
+      return endOf(file).trimEnd().split('\n').slice(-4).map(line => `  ${short(line, 200)}`).join('\n')
     } catch {
       return ''
     }
@@ -111,26 +125,30 @@ export function createUntil(env) {
         const cost = Date.now() - from
         const files = [...look.looked].filter(([, kind]) => kind === 'file').map(([file]) => file)
         const onlyFiles = files.length > 0 && files.length === look.looked.size && files.every(existsSync)
-        const isOver = ended && onlyFiles && watch.files === files.join('\0') && ![...run.busy].some(work => !work.label().startsWith('until'))
+        const watched = onlyFiles ? files.join('\0') : ''
+        const isOver = ended && watch.files === watched && [...run.busy].every(work => work.waits)
         over = isOver ? over ?? Date.now() : null
         if (isOver && Date.now() - over >= patience) {
           const ago = Number(watch.result[1])
           throw new UntilError(`this will never be true: nothing writes ${files.map(file => path.basename(file)).join(', ')} any more${ago > 1 ? ` (last change ${seconds(ago * 1000)} ago)` : ''}, and ${label} is still not true.\n${files.slice(0, 2).map(lastLines).join('\n')}`)
         }
-        if (watch && watch.files !== (onlyFiles ? files.join('\0') : '')) {
+        if (watch?.left && watch.files === watched && Date.now() - watch.leftAt >= BESIDE) {
+          throw new UntilError(`not true, and the job that wrote ${files.map(file => path.basename(file)).join(', ')} has ended. Only ${path.basename(watch.left)} still runs beside it: ${label}. If that is what will write it, ask again.\n${files.slice(0, 2).map(lastLines).join('\n')}`)
+        }
+        if (watch && watch.files !== watched) {
           watch.stop()
           watch = null
         }
         if (onlyFiles) watch ??= watchWriters(files, limit.lift)
-        const before = look.looked.size ? await stateOfAll(files) : ''
+        const before = await stateOfAll(files)
         const rested = Date.now() + Math.max(TICK, cost * REST)
-        const again = ended ? Date.now() + 500 : onlyFiles && patience === 0 ? Infinity : Date.now() + Math.min(SLOWEST, Math.max(250, cost * REST, (Date.now() - limit.start) * LATE))
+        const again = ended ? Date.now() + 500 : onlyFiles && patience === 0 ? (watch?.left ? Date.now() + 1000 : Infinity) : Date.now() + Math.min(SLOWEST, Math.max(250, cost * REST, (Date.now() - limit.start) * LATE))
         for (;;) {
           env.check(run)
           const now = Date.now()
           if (now >= limit.end) throw new UntilError(`not true after ${seconds(now - limit.start)}: ${label}. The last look gave ${last.error ? short(last.error.message, 300) : short(render(last.value) || String(last.value), 300)}`)
           if (now >= again) break
-          if (now >= rested && ((files.length && (await stateOfAll(files)) !== before) || (watch?.result?.[0] === 'ended' && !ended))) break
+          if (now >= rested && ((await stateOfAll(files)) !== before || (watch?.result?.[0] === 'ended' && !ended) || (watch?.left && again === Infinity))) break
           await wait(Math.min(TICK, limit.end - now))
         }
       }
@@ -155,8 +173,9 @@ export function createUntil(env) {
             if (state !== same) [same, since] = [state, now]
             if (now - since > 5000) watch.result = ['quiet']
           }
-          if (watch.result) {
-            if (watch.result[0] !== 'ended') run.note([`until: nothing was seen writing ${path.basename(file)}, so it was taken as finished`])
+          if (watch.left && !watch.result) run.note([`until: ${path.basename(watch.left)} still runs beside the job that wrote ${path.basename(file)}; the job itself has ended`])
+          if (watch.result || watch.left) {
+            if (watch.result && watch.result[0] !== 'ended') run.note([`until: nothing was seen writing ${path.basename(file)}, so it was taken as finished`])
             return await env.files.read(file)
           }
         }

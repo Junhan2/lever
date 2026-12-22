@@ -43,19 +43,24 @@ export function createRunner(config) {
     if (!entry.answered) entry.resolve(reply)
   }
 
+  /** Sets when a run is stopped, in place of the limit it had. */
+  function limitTo(id, entry, at) {
+    clearTimeout(entry.limitTimer)
+    entry.limitAt = at
+    entry.limitTimer = setTimeout(() => stop(id, `stopped after ${seconds(at - entry.startedAt)}`), at - Date.now())
+    entry.timers.push(entry.limitTimer)
+  }
+
   /** While a run only waits (until), its time limit stands still, up to the background limit. A limit the caller gave
    * is kept. */
   function pause(id, entry, waiting) {
     if (entry.fixedLimit) return
     entry.waits += waiting ? 1 : -1
     if (entry.waits !== (waiting ? 1 : 0)) return
-    clearTimeout(entry.limitTimer)
     const now = Date.now()
     if (waiting) entry.left = entry.limitAt - now
     const last = entry.startedAt + config.backgroundTimeoutMs
-    entry.limitAt = waiting ? last : Math.min(last, now + entry.left)
-    entry.limitTimer = setTimeout(() => stop(id, `stopped after ${seconds(Date.now() - entry.startedAt)}`), entry.limitAt - now)
-    entry.timers.push(entry.limitTimer)
+    limitTo(id, entry, waiting ? last : Math.min(last, now + entry.left))
   }
 
   function answerEarly(id, text) {
@@ -64,14 +69,8 @@ export function createRunner(config) {
     entry.answered = true
     entry.worker.postMessage({ type: 'detach', id })
     entry.resolve({ text, isError: false, file: null })
-    if (!entry.fixedLimit) {
-      // a run that continues in the background gets the background time limit
-      clearTimeout(entry.limitTimer)
-      const left = Math.max(0, config.backgroundTimeoutMs - (Date.now() - entry.startedAt))
-      entry.limitAt = Date.now() + left
-      entry.limitTimer = setTimeout(() => stop(id, `stopped after ${seconds(config.backgroundTimeoutMs)}`), left)
-      entry.timers.push(entry.limitTimer)
-    }
+    // a run that continues in the background gets the background time limit
+    if (!entry.fixedLimit) limitTo(id, entry, entry.startedAt + config.backgroundTimeoutMs)
   }
 
   function stop(id, reason) {
@@ -120,10 +119,9 @@ export function createRunner(config) {
     const softLimitMs = !background && options.autoBackgroundMs > 0 ? options.autoBackgroundMs : null
     worker.postMessage({ type: 'run', id, code, timeoutMs: limit, softLimitMs })
     return new Promise(resolve => {
-      const entry = { resolve, worker, startedAt: Date.now(), limitAt: Date.now() + limit, waits: 0, timers: [], answered: false, fixedLimit: options.timeoutMs !== undefined, onStep: options.onStep }
+      const entry = { resolve, worker, startedAt: Date.now(), waits: 0, timers: [], answered: false, fixedLimit: options.timeoutMs !== undefined, onStep: options.onStep }
       pending.set(id, entry)
-      entry.limitTimer = setTimeout(() => stop(id, `stopped after ${seconds(limit)}`), limit)
-      entry.timers.push(entry.limitTimer)
+      limitTo(id, entry, entry.startedAt + limit)
       if (background) {
         answerEarly(id, `Started job ${id} in the background. Get its reply with: return await jobs.wait(${id})`)
       } else if (softLimitMs) {
