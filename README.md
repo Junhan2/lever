@@ -154,8 +154,47 @@ lever doctor     # checks the setup and runs one test
 - For any other MCP client, add a stdio server whose command is `lever`, with no arguments.
 - From source: `git clone https://github.com/Junhan2/lever && cd lever && node bin/lever.mjs install`.
 - To remove it: `lever uninstall`.
+- `lever waits on` lets the `sleep` in Claude Code's own Bash commands end early too. See [Waiting](#waiting).
 
 Start a new session after installing. In Claude Code, `/mcp` lists `lever`.
+
+## Waiting
+
+In 26 days of one developer's sessions (442 sessions, 40,522 shell commands), half of all command time was waiting: 52 of 105 hours of `sleep 290; tail build.log` and loops that look at a log every ten seconds. Of the waits that could still be checked, 45% went on after the log's last line.
+
+lever ends a wait when there is nothing left to wait for. Two things do that:
+
+**A `sleep` that knows what it waits for.** In lever's commands, and in Claude Code's Bash tool after `lever waits on`, `sleep` reads the command it is part of. When all that follows is a look at files, it finds the process that writes them. Once nothing can write them any more, the answer in five minutes is the answer now, and the sleep returns:
+
+```
+$ sleep 290; tail -2 build.log
+sleep: back after 41.3 of 290 s: nothing writes build.log any more, so it will not change
+ld: symbol(s) not found for architecture arm64
+```
+
+The model learns nothing new. A counted loop runs out at once. An endless one (`until grep -q done build.log; do sleep 5; done`) that can never succeed is stopped, and says so.
+
+**`until()`, a question that waits for its answer.** It is asked again when a file it looked at changes, and returns when the answer is yes. When the answer can never be yes, it says that at once and shows the end of the log:
+
+```js
+await $`(npm test; echo exit $?) > test.log 2>&1 &`
+const [line] = await until(() => grep(/^exit/, 'test.log'))
+```
+
+Claude Code (Haiku) was asked to wait for a build that somebody else had started. The build died after 40 seconds without the line that it was asked for. Five runs each way, right answer in all ten:
+
+| | Seconds until the answer |
+| :- | :- |
+| Before | 43, 44, 48, 564, 604 |
+| With `lever waits on` | 43, 44, 54, 62, 62 |
+
+When a build succeeds and the model waits with a good loop, there is no difference.
+
+A sleep returns early only when all of this holds: it saw a process write the file; that process and the scripts above it have ended; nothing they left behind still runs; and no other process names the file on its command line or in its script, unless it only reads. In every other case it sleeps as long as it was told to. `node bench/waits-soak.mjs` starts random jobs of fifteen kinds and compares the file at the early return with the file at the end.
+
+- It cannot see a job of another user, in a container or on another machine, or a file that is opened later by a program that does not name it. The first two mean a full sleep. The last one can mean that a look comes too early, as with any sleep that is too short.
+- It needs macOS or Linux, and `/usr/bin/perl`. Without them, `sleep` is the system's.
+- `lever waits` shows whether it is on and how much sleep was saved. `lever waits off` takes it out. `LEVER_WAITS=off` turns it off inside lever's own commands.
 
 ## What the model gets
 
@@ -182,11 +221,12 @@ Paths are relative to the project folder, and commands run there. Every helper i
 | `await exists(path)`, `await ls(dir)` | Checks a path. Lists a folder. `exists` without `await` is a promise, which is always truthy; the reply points that out. |
 | `await glob('src/**/*.ts')` | Lists files, sorted. Hidden names, `node_modules` and what `.gitignore` files name are skipped, with ripgrep and without it. |
 | `await grep(/re/i or 'text', {path, glob, context, files, count, max})` | Searches with ripgrep, or with Node when ripgrep is missing. Returns `[{file, line, text}]`, printed as `file:line:text`; `{files: true}` returns paths and `{count: true}` returns counts. Patterns that only JavaScript understands (lookbehind, backreferences) are matched by Node over the same files. A string that is no regular expression is searched for as plain text. |
+| `await until(() => question)`, `await until('job.log')` | Waits until the question has an answer, or until nothing writes the file any more. See [Waiting](#waiting). |
 | `undo()` | Puts back the files that the most recent changing run wrote. |
 | `state` | An object that is kept between runs. Variables are not kept: each run has its own scope. |
 | `jobs.list()`, `jobs.wait(id)`, `jobs.cancel(id)` | Background jobs. |
 | `mcp.<server>.<tool>(args)` | Calls another MCP server from the code: the stdio servers in Claude Code's settings, in `.mcp.json` and in lever's config. `mcp.servers()` and `mcp.tools(name)` list them. |
-| `help(topic)` | More detail on `shell`, `files`, `search`, `mcp`, `jobs` or `output`. |
+| `help(topic)` | More detail on `shell`, `files`, `search`, `mcp`, `jobs`, `waits` or `output`. |
 
 Node's own modules also work (`import`, `require`), but they skip lever's checks. See [Safety](#safety).
 
@@ -270,6 +310,7 @@ Environment variables come first, then `~/.config/lever/config.json` (or the fil
 | `LEVER_HOOKS` | `hooks` | `auto` | Permission rules and hooks: `on`, `off`, or `auto` (on under Claude Code) |
 | `LEVER_GUARDS` | `guards` | none | Guard modules, separated by `:` |
 | `LEVER_SHELL` | `shell` | `bash`, else `sh` | The shell for `$` |
+| `LEVER_WAITS` | `waits` | `on` | `off`: the system's `sleep` in lever's commands |
 | `LEVER_SPILL_DIR` | `spillDir` | `<tmp>/lever-<uid>` | Where long replies are saved |
 | `LEVER_MCP_IMPORT` | `mcpImport` | `claude:project` | Which server lists `mcp` offers: `claude` (Claude Code's settings), `project` (`.mcp.json`) |
 | | `mcpServers` | none | More MCP servers, in the `.mcp.json` format |
@@ -284,6 +325,7 @@ The project folder is `CLAUDE_PROJECT_DIR` when the client sets it. Otherwise it
 | `lever` | Starts the MCP server on stdin and stdout. Clients run this |
 | `lever run -e 'code'`, `lever run file.js`, `lever run -` | Runs code once in the current folder and prints the reply |
 | `lever install`, `lever uninstall` | Adds lever to Claude Code and Codex, or removes it (`--claude`, `--codex`, `--scope`, `--force`, `--dry-run`) |
+| `lever waits`, `lever waits on`, `lever waits off` | Shows, turns on or turns off the early end of `sleep` in Claude Code's Bash commands: one `SessionStart` hook in your `settings.json` |
 | `lever doctor` | Checks Node, ripgrep, hooks, guard modules, MCP servers and registration, and runs one test |
 
 ## Development
@@ -291,6 +333,7 @@ The project folder is `CLAUDE_PROJECT_DIR` when the client sets it. Otherwise it
 ```sh
 npm test                       # unit tests and stdio tests
 npm run edge                   # 67 edge cases against the real server, without a model
+node bench/waits-soak.mjs      # random jobs and waits; no sleep may come back before its file is final
 node bench/shell-fuzz.mjs      # hostile values in random shell syntax; none may run as a command
 npm run bench                  # the measurement without a model
 npm run stress -- --model haiku --repeats 3    # eleven multi-step tasks in real Claude Code; it uses your Claude Code account

@@ -23,6 +23,7 @@ my $MAC = $^O eq 'darwin';
 my $TICK = 0.1;
 my $QUIET = 3;              # seconds without a writer or a change, for "quiet"
 my $FRESH = 180;            # how long what one sleep saw counts for the next command
+my $LOOK_AGAIN = 5;         # how long a loop may rely on the last full look
 my $BIG = 1024 * 1024;      # scripts larger than this are not read
 my $MEMORY = ($ENV{TMPDIR} || '/tmp') . "/lever-waits-$<";
 # Programs that start jobs and live on: a job's own scripts are looked for up to one of these.
@@ -96,22 +97,24 @@ sub wait_for {
   my $end = time + $limit;
   my @above = lineage($$);
   my %mine = map { $_->{pid} => 1 } @above;
-  my @file = map { { path => $_, seen => remembered($_) } } @$files;
+  my @file = map { my ($seen, $settled) = remembered($_); { path => $_, seen => $seen, settled => $settled } } @$files;
   my ($next_scan, $gap, $quiet_since, $last, $told) = (0, 1, time, '', 0);
   while (1) {
     my $now = time;
     my $state = join ' ', map { state_of($_->{path}) } @file;
     my $alive = grep { my $f = $_; grep { alive($_, $f->{path}) } values %{$f->{seen}} } @file;
-    if ($state ne $last) { ($last, $quiet_since) = ($state, $now); $next_scan = $now if !$alive && $next_scan > $now + 1 }
-    if ($now >= $next_scan) {
+    if ($state ne $last) { ($last, $quiet_since) = ($state, $now); $next_scan = $now if $next_scan > $now + 1 }
+    # while a known writer runs there is nothing else to find out
+    if (!$alive && $now >= $next_scan) {
       my $new = scan(\@file, \%mine);
       return 'limit' if $new < 0;    # the wait's own command writes the file: nothing can be told
       $alive ||= $new;
-      $gap = $new ? 1 : $gap * 2;
+      $gap *= 2;
       $next_scan = $now + ($gap > 30 ? 30 : $gap);
     }
     my $witnessed = grep { %{$_->{seen}} } @file;
     if ($witnessed && !$alive) {
+      return 'ended', 0 if !grep { !$_->{settled} } @file;    # found out a moment ago, for this same command
       # one more look at who holds the files, and at who else could write them later
       my $new = scan(\@file, \%mine);
       return 'limit' if $new < 0;
@@ -202,6 +205,7 @@ sub names_file {
   my ($pid, $path) = @_;
   my ($name) = $path =~ m{([^/]+)$};
   my @args = arguments($pid) or return 0;
+  return 0 if $args[0] =~ m{^/(?:System|usr/libexec)/};
   return 0 if grep { m{/waits/still\.pl$} } @args;    # another wait
   my $folder;
   my $is_it = sub {
@@ -290,12 +294,13 @@ sub remembered {
   my $age = time - (stat $in)[9];
   my ($first, @lines) = split /\n/, join '', <$in>;
   return \%seen if $first eq '-' ? $age > $FRESH : $first ne state_of($path);
+  my $settled = $first ne '-' && $age < $LOOK_AGAIN;
   for my $line (@lines) {
     my ($host, $job, $folder) = split /\t/, $line, 3;
     my @job = map { my ($p, $s, $g) = split /:/; { pid => $p, start => $s, group => $g } } split ' ', $job;
     $seen{join ',', split ' ', $job} = { job => \@job, start => $job[-1]{start}, host => $host, folder => $folder // '' } if @job;
   }
-  return \%seen;
+  return \%seen, $settled;
 }
 
 # ---- the kernel's answers -----------------------------------------------------------------------------------------------
