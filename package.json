@@ -1,6 +1,6 @@
 {
   "name": "lever-code",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Code Mode for any MCP client: the model writes one piece of JavaScript that runs many shell, file, search and MCP steps, and only the result comes back.",
   "type": "module",
   "bin": {
