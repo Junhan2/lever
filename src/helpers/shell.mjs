@@ -121,7 +121,7 @@ function fillTemplate(parts, insert) {
             escaped = false
             addPlain('\\')
             add('\n')
-          }
+          } else if (/[$<>]$/.test(out.slice(-1))) unsure = true // an operator split over two lines is not read below
           continue
         }
         const reads = !heredoc && !comment && quoted !== "'" // whether the shell reads backslashes here

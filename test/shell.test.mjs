@@ -270,6 +270,12 @@ test('joined lines do not hide a comment or the end of a here-document', { skip:
 ${'E'}\
 ${'OF\necho RAN'}
 EOF`, /end the here-document/)
+  for (const make of [() => $`echo "$\
+(printf %s ${'a b'})"`, () => $`cat <\
+<EOF
+${'a b'}
+EOF`, () => $`echo "$\
+{X:-${'a b'}}"`]) assert.throws(make, /not certain/)
   assert.equal(await $`echo a \\\
 # ${'x\necho RAN'}`.text(), 'a \\')
   assert.equal(await $`printf %s 'a \
