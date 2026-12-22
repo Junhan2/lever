@@ -129,6 +129,8 @@ function fillTemplate(parts, insert) {
       plainEnd = earlierEnd
       return join()
     }
+    // inside ` ` the shell reads backslashes once more, before it reads the command
+    if (text.includes('\\') && outer.some(each => each.by === '`')) unsure = true
     out += text
     earlierEnd = plainEnd
     plainEnd = out.length
