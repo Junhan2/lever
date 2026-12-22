@@ -191,7 +191,9 @@ test('undo covers late changes of different sizes', async () => {
   const dir = project({ 'a.txt': '1', 'b.txt': '1' })
   const session = createSession(configFor(dir))
   await session.run('1', "sleep(20).then(() => { write('a.txt', '2'); write('b.txt', 'x'.repeat(2e7)) }); 'ok'")
-  await new Promise(resolve => setTimeout(resolve, 600))
-  assert.match((await session.run('2', 'await undo()')).text, /skipped: \[\]/)
+  // the replies name each late change once it is done
+  let named = ''
+  for (let i = 2; !(named.includes('a.txt') && named.includes('b.txt')) && i < 100; i++) named += (await session.run(String(i), "await sleep(100); 'ok'")).text
+  assert.match((await session.run('100', 'await undo()')).text, /skipped: \[\]/)
   assert.deepEqual(['a.txt', 'b.txt'].map(f => readFileSync(path.join(dir, f), 'utf8')), ['1', '1'])
 })
