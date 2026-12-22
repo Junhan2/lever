@@ -120,3 +120,26 @@ test('file errors say what to try next', async () => {
   await assert.rejects(files.edit(undefined, 'a', 'b'), /edit\(path\): the path must be a non-empty string, got undefined/)
   assert.equal((await files.read('missing.txt').catch(error => error.code)), 'ENOENT') // code is kept for code that checks it
 })
+
+test('values that are mistakes are not written', async () => {
+  const dir = project({ 'a.txt': 'keep' })
+  const files = createFiles(makeEnv(dir))
+  for (const value of [undefined, Promise.resolve('x'), new Map([[1, 2]]), () => 1]) await assert.rejects(files.write('a.txt', value), /nothing was written/)
+  await assert.rejects(files.edit('a.txt', 'keep', undefined), /new text must be a string, got undefined/)
+  assert.equal(await files.read('a.txt'), 'keep')
+  await files.write('b.bin', new Uint8Array([1, 2]).buffer)
+  assert.deepEqual([...readFileSync(path.join(dir, 'b.bin'))], [1, 2])
+})
+
+test('a file that is not UTF-8 is not damaged by an edit, and reading it says so', async () => {
+  const dir = project()
+  const env = makeEnv(dir)
+  const files = createFiles(env)
+  const korean = Buffer.from([0xb0, 0xa1, 0x0a, 0x61]) // EUC-KR
+  await files.write('k.txt', korean)
+  await assert.rejects(files.edit('k.txt', 'a', 'b'), /not UTF-8/)
+  assert.ok(readFileSync(path.join(dir, 'k.txt')).equals(korean))
+  await files.read('k.txt')
+  assert.ok(env.current.notes.some(note => /k\.txt is not UTF-8/.test(note)))
+  assert.equal(await files.read('k.txt', { from: 0, to: 1, encoding: 'latin1' }), '°¡')
+})

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { createRunner } from '../src/runner.mjs'
 import { createSession } from '../src/session.mjs'
 import { project } from './support.mjs'
 
@@ -119,4 +120,78 @@ test('a long string inside a returned object is cut only when the reply would be
   assert.ok(long.text.includes('END'))
   assert.match(long.text, /full text: /)
   assert.ok(readFileSync(long.file, 'utf8').includes(`${'b'.repeat(5000)}END`))
+})
+
+test('the reply waits for changes the code did not await, and undo covers them', async () => {
+  const dir = project({ 'a.txt': '1', 'b.txt': '1' })
+  const session = createSession(configFor(dir))
+  const loop = await session.run('1', "['a.txt', 'b.txt'].forEach(async f => { await write(f, (await read(f)) + '2') })")
+  assert.match(loop.text, /changed: (a\.txt, b\.txt|b\.txt, a\.txt)/)
+  assert.match(loop.text, /forEach does not wait/)
+  const failed = await session.run('2', "await Promise.all([edit('a.txt', 'nope', 'x'), edit('b.txt', '12', '3')])")
+  assert.equal(failed.isError, true)
+  assert.match(failed.text, /changed: b\.txt/)
+  await session.run('3', 'await undo()')
+  await session.run('4', 'await undo()')
+  assert.equal(readFileSync(path.join(dir, 'b.txt'), 'utf8'), '1')
+})
+
+test('undo keeps a file it skipped, so force can still put it back', async () => {
+  const dir = project({ 'a.txt': '1' })
+  const session = createSession(configFor(dir))
+  await session.run('1', "await write('a.txt', '2')")
+  writeFileSync(path.join(dir, 'a.txt'), '3')
+  assert.match((await session.run('2', 'await undo()')).text, /skipped: \["a\.txt"\]/)
+  await session.run('3', 'await undo(1, { force: true })')
+  assert.equal(readFileSync(path.join(dir, 'a.txt'), 'utf8'), '1')
+})
+
+test('a failed write is not listed as a change, and empty and non-finite values are shown', async () => {
+  const session = createSession(configFor(project({ 'src/a.txt': 'x' })))
+  const reply = await session.run('1', "await write('src', 'x')")
+  assert.match(reply.text, /that is a folder/)
+  assert.doesNotMatch(reply.text, /changed:/)
+  assert.equal((await session.run('2', 'return {}')).text, '{}')
+  assert.equal((await session.run('3', 'return { rate: 0 / 0 }')).text, 'rate: NaN')
+})
+
+test('a failed call nobody awaited is reported, and an awaited one names its line', async () => {
+  const runner = createRunner(configFor(project({ 'a.txt': 'x' }))) // the worker is what hears of unhandled errors
+  try {
+    const lost = await runner.run("['a.txt'].forEach(f => edit(f, 'zz', 'y')); 'updated'")
+    assert.match(lost.text, /thrown outside the awaited code.*text not found/)
+    assert.match((await runner.run("const x = 1\nconst y = await read('gone.json')")).text, /at line 2: const y/)
+  } finally {
+    await runner.close()
+  }
+})
+
+test('undo in the run that made the change takes back that change', async () => {
+  const dir = project({ 'a.txt': 'old', 'b.txt': 'old' })
+  const session = createSession(configFor(dir))
+  await session.run('1', "await write('a.txt', 'good')")
+  const reply = await session.run('2', "await write('b.txt', 'bad'); return await undo()")
+  assert.doesNotMatch(reply.text, /changed:/)
+  assert.deepEqual(['a.txt', 'b.txt'].map(f => readFileSync(path.join(dir, f), 'utf8')), ['good', 'old'])
+})
+
+test('a change after the reply is named in the next one, and undo covers it; undo names files and keeps the mode', { skip: process.platform === 'win32' }, async () => {
+  const dir = project({ 'a.sh': '1' })
+  chmodSync(path.join(dir, 'a.sh'), 0o755)
+  const session = createSession(configFor(dir))
+  await session.run('1', "['a.sh'].forEach(async f => { await sleep(20); await write(f, '2') })")
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.match((await session.run('2', "await $`rm a.sh`; 'x'")).text, /run 1 changed a\.sh after its reply/)
+  assert.match((await session.run('3', 'await undo(1, { force: true })')).text, /undo of run 1 put back a\.sh/)
+  assert.equal(readFileSync(path.join(dir, 'a.sh'), 'utf8'), '1')
+  assert.equal(statSync(path.join(dir, 'a.sh')).mode & 0o777, 0o755)
+})
+
+test('undo covers late changes of different sizes', async () => {
+  const dir = project({ 'a.txt': '1', 'b.txt': '1' })
+  const session = createSession(configFor(dir))
+  await session.run('1', "sleep(20).then(() => { write('a.txt', '2'); write('b.txt', 'x'.repeat(2e7)) }); 'ok'")
+  await new Promise(resolve => setTimeout(resolve, 600))
+  assert.match((await session.run('2', 'await undo()')).text, /skipped: \[\]/)
+  assert.deepEqual(['a.txt', 'b.txt'].map(f => readFileSync(path.join(dir, f), 'utf8')), ['1', '1'])
 })

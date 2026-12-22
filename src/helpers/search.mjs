@@ -7,9 +7,17 @@ import path from 'node:path'
 import { types } from 'node:util'
 import { short } from '../format.mjs'
 import { escapeRegExp, GLOB_CHARS, globRoot, globToRegExp } from '../glob.mjs'
-import { checkStep, eachLine, expandHome } from './shell.mjs'
+import { checkStep, eachLine, expandHome, noteUnknown } from './shell.mjs'
 
 const LINE_MAX = 300
+const FILE_MAX = 10 * 1024 * 1024 // the largest file JavaScript's own engine searches
+const GLOB_OPTIONS = ['cwd', 'hidden', 'ignored', 'all', 'ignoreCase']
+const GREP_OPTIONS = ['path', 'in', 'glob', 'type', 'ignoreCase', 'i', 'fixed', 'word', 'multiline', 'context', 'before', 'after', 'max', 'files', 'count', 'hidden', 'ignored', 'all']
+// What means one thing in a JavaScript expression and another in ripgrep's: \< and \> (word edges there), and [ && --
+// ~~ inside a class (sets there).
+const OTHER_IN_RIPGREP = /\\[<>]|\[(?:\\.|[^\]\\])*?(?:\[|&&|--|~~)/
+// a pattern that names a dot file or folder asks for hidden ones: **/.env, .github/**
+const NAMES_HIDDEN = /(^|[/{,])\.[^./]/
 const IN_MODULES = /(^|\/)node_modules(\/|$)/
 
 export function findRipgrep() {
@@ -159,7 +167,7 @@ export function createSearch(env) {
   }
   /** The ripgrep arguments that say which files to look at. */
   const common = (scope, globs = [], type) => {
-    const args = ['--no-require-git', '--no-messages']
+    const args = ['--no-config', '--no-require-git', '--no-messages']
     if (scope.hidden) args.push('--hidden', '-g', '!.git')
     if (scope.ignored) args.push('--no-ignore')
     if (!scope.modules) args.push('-g', '!node_modules')
@@ -172,7 +180,8 @@ export function createSearch(env) {
 
   /** Leaves out what a permission rule keeps from being read, and says how many. */
   const visible = (items, fileOf, run) => {
-    const hidden = new Set([...new Set(items.map(fileOf))].filter(file => env.guard.hidden(absolute(file))))
+    const folders = new Map()
+    const hidden = new Set([...new Set(items.map(fileOf))].filter(file => env.guard.hidden(absolute(file), folders)))
     if (hidden.size === 0) return items
     run.note([`left out ${hidden.size} file${hidden.size === 1 ? '' : 's'} that permission rules keep from being read`])
     return items.filter(item => !hidden.has(fileOf(item)))
@@ -180,10 +189,17 @@ export function createSearch(env) {
 
   const check = (run, tool, input, label) => checkStep(env, run, tool, input, label)
 
+  /** No matches in a folder that does not exist would read as "there are none". */
+  const noteMissing = (run, helper, targets) => {
+    const missing = targets.filter(target => !existsSync(absolute(target)))
+    if (missing.length) run.note([`${helper}: ${missing.join(', ')} does not exist, so nothing was searched there`])
+  }
+
   /** glob('src/**\/*.ts', { cwd, hidden, ignored, all, ignoreCase }) → sorted paths. Files only. */
   async function glob(pattern, options = {}) {
     if (typeof pattern !== 'string' || pattern === '') throw new TypeError('glob needs a pattern string')
     const run = env.run()
+    noteUnknown(run, 'glob', options, GLOB_OPTIONS, { ignore: '.filter() on the result', path: 'cwd', dot: 'hidden', absolute: 'path.resolve on the result' })
     let full = toSlash(expandHome(pattern))
     if (options.cwd && !path.isAbsolute(full)) full = toSlash(path.join(options.cwd, full))
     full = stripDot(path.posix.normalize(full))
@@ -199,7 +215,8 @@ export function createSearch(env) {
         const file = stripDot(toSlash(line))
         if (matcher.test(file)) files.push(file)
       }
-      const scope = scopeOf(options, [full])
+      const scope = scopeOf(NAMES_HIDDEN.test(pattern) ? { hidden: true, ...options } : options, [full])
+      noteMissing(run, 'glob', [root || '.'])
       if (rg) {
         const outcome = await ripgrep(rg, ['--files', ...common(scope), '--', root || '.'], env.projectDir, keep)
         if (outcome.code === 2 && files.length === 0 && outcome.stderr) run.note([`glob: ${outcome.stderr.split('\n')[0]}`])
@@ -219,7 +236,9 @@ export function createSearch(env) {
    * hidden, ignored, all }) → [{ file, line, text, before?, after? }], or paths with { files: true }, or
    * { path: n } with { count: true }. `pattern` may be a RegExp; its i flag is honoured. */
   async function grep(pattern, options = {}) {
+    if (typeof options === 'string' || Array.isArray(options)) options = { path: options }
     const run = env.run()
+    noteUnknown(run, 'grep', options, GREP_OPTIONS, { cwd: 'path', include: 'glob', exclude: "glob: '!pattern'", ignore: "glob: '!pattern'", limit: 'max', maxCount: 'max' })
     let ignoreCase = Boolean(options.ignoreCase ?? options.i)
     const fromRegExp = types.isRegExp(pattern)
     if (fromRegExp) {
@@ -243,12 +262,13 @@ export function createSearch(env) {
       if (options.multiline) input.multiline = true
       await check(run, 'Grep', input, `${pattern} in ${target}`)
     }
+    noteMissing(run, 'grep', targets)
     const started = Date.now()
     const label = `${pattern}${targets.length === 1 && targets[0] === '.' ? '' : ` in ${targets.join(' ')}`}`
 
     const scope = scopeOf(options, targets)
     const settings = { ...options, ignoreCase, before, after, max, mode, globs, run, scope }
-    const search = how => (rg ? ripgrepSearch : nodeSearch)(pattern, targets, how)
+    const search = how => (rg && !(fromRegExp && !options.multiline && OTHER_IN_RIPGREP.test(pattern)) ? ripgrepSearch : nodeSearch)(pattern, targets, how)
     let result
     try {
       result = await search(settings)
@@ -269,7 +289,10 @@ export function createSearch(env) {
 
     if (Array.isArray(result)) {
       result = visible(result, item => (typeof item === 'string' ? item : item.file), run)
+      const cut = mode === 'content' ? result.filter(item => item.text.length >= LINE_MAX && /^…|…$/m.test(item.text)).length : 0
+      if (cut) run.note([`grep: ${cut} matched line${cut === 1 ? ' is' : 's are'} longer than ${LINE_MAX} characters, and text holds only the part around the match; read(match, {from: match.line, to: match.line}) gives a whole line`])
       if (mode === 'files_with_matches') result.sort()
+      else result.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)) // ripgrep's threads finish in any order
     } else result = Object.fromEntries(visible(Object.entries(result).sort(([a], [b]) => (a < b ? -1 : 1)), ([file]) => file, run))
     const size = Array.isArray(result) ? result.length : Object.keys(result).length
     run.step({ kind: 'grep', label, ok: true, detail: `${size} ${mode === 'content' ? 'matches' : 'files'}`, ms: Date.now() - started })
@@ -290,6 +313,8 @@ export function createSearch(env) {
 
   async function ripgrepSearch(pattern, targets, { ignoreCase, fixed, word, multiline, globs, type, mode, before, after, max, run, scope }) {
     const args = common(scope, globs, type)
+    // $ matches before \r\n too, as in the Node search. Not with \r or \s, which match that \r themselves
+    if (pattern.includes('$') && !fixed && !/\\[rs]/.test(pattern)) args.push('--crlf')
     if (ignoreCase) args.push('-i')
     if (fixed) args.push('-F')
     if (word) args.push('-w')
@@ -304,7 +329,7 @@ export function createSearch(env) {
       const files = []
       failIfBroken(
         await ripgrep(rg, ['--files-with-matches', ...args, '--', ...targets], env.projectDir, line => {
-          files.push(stripDot(toSlash(line)))
+          files.push(stripDot(toSlash(line.replace(/\r$/, '')))) // --crlf ends these lines with \r\n
         }),
       )
       return files
@@ -410,11 +435,12 @@ export function createSearch(env) {
     const files = []
     const counts = {}
     let truncated = false
+    const skipped = []
     const load = async file => {
       try {
         const full = path.resolve(env.projectDir, file)
         const info = await fs.stat(full)
-        return info.size > 10 * 1024 * 1024 ? null : await fs.readFile(full)
+        return info.size > FILE_MAX ? (skipped.push(file), null) : await fs.readFile(full)
       } catch {
         return null
       }
@@ -460,6 +486,7 @@ export function createSearch(env) {
     }
     while (ahead.length && !truncated) await visit(...ahead.shift())
     if (truncated) options.run.note([`grep stopped at ${options.max} matches; narrow the pattern or pass { max }`])
+    if (skipped.length) options.run.note([`grep: files over ${FILE_MAX / 1024 / 1024} MB were not searched, because this pattern needs JavaScript's own engine: ${skipped.slice(0, 5).join(', ')}`])
     return options.mode === 'files_with_matches' ? files : options.mode === 'count' ? counts : matches
   }
 

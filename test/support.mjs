@@ -10,6 +10,7 @@ export function fakeRun(id = '1') {
     id,
     steps: [],
     notes: [],
+    busy: new Set(),
     loose: new Set(),
     journal: new Map(),
     bytesIn: 0,

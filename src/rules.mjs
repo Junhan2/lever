@@ -177,11 +177,14 @@ function compilePath(spec, source) {
   // folder/** also covers the folder itself, so a search that starts there is stopped too
   const options = { ignoreCase: IGNORE_CASE }
   const folder = pattern.endsWith('/**') && pattern.length > 3 ? globToRegExp(pattern.slice(0, -3), options) : null
-  return { negate, anchor: fold(anchor), regex: globToRegExp(pattern, options), folder }
+  return { negate, anchors: [...new Set([anchor, resolvePath(anchor) ?? anchor])].map(fold), regex: globToRegExp(pattern, options), folder }
 }
 
-function pathMatches(compiled, file) {
-  const relative = path.relative(compiled.anchor, fold(file)).split(path.sep).join('/')
+/** Against the folder the rule starts from as written, and where that really is. */
+const pathMatches = (compiled, file) => compiled.anchors.some(anchor => matchesFrom(anchor, compiled, file))
+
+function matchesFrom(anchor, compiled, file) {
+  const relative = path.relative(anchor, fold(file)).split(path.sep).join('/')
   if (relative.startsWith('..') || path.isAbsolute(relative)) return false
   const parts = relative.split('/')
   // the path itself, or a folder above it (a matched folder covers what is inside)
@@ -308,11 +311,16 @@ export function createRules(sources) {
       if (asked) return { deny: `the permission rule ${asked.rule.text} in ${asked.file} wants a person to approve this step; make it as a normal tool call instead` }
       return null
     },
-    /** True when reading this file is refused, so search results and listings can leave it out. Compared as written,
-     * without following links, for speed. */
-    hidden(file) {
+    /** True when reading this file is refused, so search results and listings can leave it out. Compared as written
+     * and with the links in its folder followed; `folders` keeps those between calls, for speed. */
+    hidden(file, folders = new Map()) {
       if (!hasReadPaths) return false
-      return Boolean(pathRule('deny', 'read', [file]) ?? pathRule('ask', 'read', [file]))
+      const dir = path.dirname(file)
+      if (!folders.has(dir)) folders.set(dir, resolvePath(dir))
+      const real = folders.get(dir)
+      if (real === null) return true
+      const candidates = real === dir ? [file] : [file, path.join(real, path.basename(file))]
+      return Boolean(pathRule('deny', 'read', candidates) ?? pathRule('ask', 'read', candidates))
     },
   }
 }

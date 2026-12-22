@@ -38,13 +38,30 @@ function envList(name) {
   return raw.split(path.delimiter).map(s => s.trim()).filter(Boolean)
 }
 
+/** lever's own config. A file that is there but cannot be read stops lever: going on without it would drop the guards
+ * it lists. */
+function ownConfig() {
+  let text
+  try {
+    text = readFileSync(configPath(), 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return {}
+    throw new Error(`lever: cannot read ${configPath()}: ${error.message}`)
+  }
+  try {
+    return JSON.parse(text) ?? {}
+  } catch (error) {
+    throw new Error(`lever: ${configPath()} is not valid JSON (${error.message}). Fix it, or remove it to run with the defaults`)
+  }
+}
+
 export function configPath() {
   return process.env.LEVER_CONFIG || path.join(os.homedir(), '.config', NAME, 'config.json')
 }
 
 /** `projectDir` defaults to CLAUDE_PROJECT_DIR (an empty one counts as unset), else the current folder. */
 export function loadConfig(projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd()) {
-  const file = readJson(configPath()) ?? {}
+  const file = ownConfig()
   const pick = (key, envValue) => envValue ?? file[key] ?? DEFAULTS[key]
   const config = {
     projectDir: path.resolve(projectDir),

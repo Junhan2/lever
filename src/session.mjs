@@ -1,13 +1,13 @@
 // One session: the code context with its helpers, the runs, and the replies they produce. It lives inside the worker
 // thread (worker.mjs); tests use it directly.
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { formatWithOptions } from 'node:util'
 import { help } from './docs.mjs'
 import { createEvaluator, lastStatement } from './evaluate.mjs'
-import { bytes, capReply, cutMiddle, errorText, isShellResult, render, renderWithin, seconds, settle, shellText, short } from './format.mjs'
+import { bytes, capReply, cutMiddle, errorText, isShellResult, listed, render, renderWithin, seconds, settle, shellText, short } from './format.mjs'
 import { createGuard } from './guard.mjs'
 import { createFiles, fingerprint } from './helpers/files.mjs'
 import { createSearch } from './helpers/search.mjs'
@@ -17,6 +17,8 @@ const LOG_CAP = 1024 * 1024
 const KEEP_HISTORY = 20
 const KEEP_JOBS = 50
 const KEEP_NAMES = 2000
+const FILE_WAIT = 30_000 // the same for file and search calls, which a loop can start without end
+const SHELL_WAIT = 2000 // how long a reply waits for commands the code did not await
 // import('./file.mjs') and `import x from './file.mjs'`: project files, not packages
 const FILE_IMPORTS = /\bimport\s*\(\s*(['"`])(\.{0,2}\/[^'"`]+)\1\s*\)|^[ \t]*import\s[^'"\n]*?(['"])(\.{0,2}\/[^'"]+)\3/gm
 // names a run declares: `const a`, `function b`, and the names inside `const { c, d: e } =` or `const [f] =`
@@ -35,6 +37,7 @@ export function createSession(config, events = {}) {
   const runs = new Map()
   const history = []
   const earlier = new Set() // names earlier runs declared, to explain "x is not defined"
+  const late = new Map() // run id → files the run changed after its reply
   const strays = [] // errors code left behind: thrown by a timer or an event, or a promise nobody awaited
   const imported = new Map() // project files code has imported, with their change time at the first import
 
@@ -48,6 +51,7 @@ export function createSession(config, events = {}) {
       logsDropped: 0,
       steps: [],
       notes: [],
+      busy: new Set(), // helper calls still working: { label(), shell, done }
       loose: new Set(), // helper calls whose result nobody has awaited yet (see exists)
       journal: new Map(),
       bytesIn: 0,
@@ -86,7 +90,59 @@ export function createSession(config, events = {}) {
   const $ = createShell(env)
   const files = createFiles(env)
   const search = createSearch(env)
-  const mcp = events.mcp?.(env)
+  const mcp = events.mcp?.({
+    ...env,
+    /** Counts a call as work of its run. Like a command, it may go on for long, so a reply waits for it only shortly. */
+    track(run, label, done) {
+      const work = { label: () => label, shell: true, done }
+      run.busy.add(work)
+      const end = () => run.busy.delete(work)
+      done.then(end, end)
+    },
+  })
+
+  /** A helper whose calls count as work of their run until they end. */
+  const tracked = (name, fn) => async (...args) => {
+    const run = als.getStore() ?? outside
+    const promise = fn(...args)
+    const work = { label: () => `${name} ${short(args[0]?.file ?? args[0]?.path ?? args[0] ?? '', 40)}`.trim(), shell: false, done: promise }
+    run.busy.add(work)
+    // awaited here, not chained: the error keeps the line of the call, and one that nobody handles is still reported
+    try {
+      return await promise
+    } finally {
+      run.busy.delete(work)
+      // once all its file work is done: a file still being written has no last content yet
+      if (run.replied && ![...run.busy].some(each => !each.shell)) rememberLate(run)
+    }
+  }
+
+  /** Code can end while helper calls it did not await still work: forEach(async …), or a Promise.all that one failure
+   * ended early. The reply waits for them, so it lists every change and undo() covers them. A command gets only a short
+   * time, because it may be a server that is meant to go on. */
+  async function finishWork(run, failed) {
+    const turn = () => new Promise(resolve => setImmediate(resolve))
+    await turn()
+    const waited = new Set()
+    const shellLimit = Date.now() + SHELL_WAIT
+    const fileLimit = Date.now() + FILE_WAIT
+    while (run.busy.size && !run.signal.aborted && Date.now() < fileLimit) {
+      const work = [...run.busy]
+      const files = work.filter(each => !each.shell)
+      if (files.length === 0 && Date.now() >= shellLimit) break
+      for (const each of work) waited.add(each.label())
+      let timer
+      const limit = files.length ? [] : [new Promise(resolve => (timer = setTimeout(resolve, shellLimit - Date.now())))]
+      await Promise.race([Promise.allSettled((files.length ? files : work).map(each => each.done)), ...limit, new Promise(resolve => run.signal.addEventListener('abort', resolve, { once: true }))])
+      clearTimeout(timer)
+      await turn()
+      await turn()
+    }
+    const going = [...run.busy].map(each => each.label())
+    for (const label of going) waited.delete(label)
+    if (waited.size && !failed) run.note([`the code ended before this work did, so the reply waited for it: ${listed([...waited], 3, '; ')}. forEach does not wait for async functions; use for…of with await, or await Promise.all(list.map(…))`])
+    if (going.length && !run.signal.aborted) run.note([`still running after the reply: ${listed(going, 3, '; ')}. Its result is not in this reply. That is fine for a server; for anything else, await it`])
+  }
 
   // Logs are kept whole (up to LOG_CAP a run); the reply cuts them, like the returned value, only when it has to.
   const show = value => (isShellResult(value) ? shellText(value, Infinity) : value)
@@ -173,14 +229,14 @@ export function createSession(config, events = {}) {
 
   const helpers = {
     $,
-    read: files.read,
-    write: files.write,
-    edit: files.edit,
+    read: tracked('read', files.read),
+    write: tracked('write', files.write),
+    edit: tracked('edit', files.edit),
     exists: files.exists,
-    ls: files.ls,
-    undo: files.undo,
-    glob: search.glob,
-    grep: search.grep,
+    ls: tracked('ls', files.ls),
+    undo: tracked('undo', files.undo),
+    glob: tracked('glob', search.glob),
+    grep: tracked('grep', search.grep),
     mcp,
     jobs,
     state: {},
@@ -231,12 +287,36 @@ export function createSession(config, events = {}) {
     return null
   }
 
+  const changedFiles = run => [...run.journal.keys()].map(file => path.relative(config.projectDir, file) || file)
+
   function remember(run) {
     if (run.journal.size === 0) return
     const after = new Map()
-    for (const file of run.journal.keys()) after.set(file, existsSync(file) ? fingerprint(readFileSync(file)) : null)
+    for (const file of run.journal.keys()) {
+      try {
+        after.set(file, fingerprint(readFileSync(file)))
+      } catch {
+        after.set(file, null) // gone, or not readable any more
+      }
+    }
     history.push({ id: run.id, journal: run.journal, after })
     if (history.length > KEEP_HISTORY) history.shift()
+  }
+
+  /** Files a run changed after its reply (code behind a timer that nobody awaited): undo() covers them too, and the next
+   * reply names them. */
+  function rememberLate(run) {
+    if (run.journal.size === 0) return
+    late.set(run.id, new Set([...(late.get(run.id) ?? []), ...changedFiles(run)]))
+    const first = history.findIndex(entry => entry.id === run.id)
+    const [entry] = first === -1 ? [] : history.splice(first, 1)
+    remember(run)
+    if (entry) {
+      const now = history.at(-1)
+      now.journal = new Map([...now.journal, ...entry.journal]) // the oldest content of each file counts
+      now.after = new Map([...entry.after, ...now.after])
+    }
+    run.journal = new Map()
   }
 
   function describeError(error, code, filename) {
@@ -274,17 +354,19 @@ export function createSession(config, events = {}) {
       lines.push(`${kinds} · read ${bytes(run.bytesIn)}, returned ${bytes(returned)} · ${seconds(Date.now() - run.startedAt)}`)
     }
     const list = (label, items) => {
-      if (items.length) lines.push(`${label}: ${items.slice(0, 5).join('; ')}${items.length > 5 ? ` (+${items.length - 5} more)` : ''}`)
+      if (items.length) lines.push(`${label}: ${listed(items, 5, '; ')}`)
     }
     list('failed', failed)
     list('refused', refused)
-    const changed = [...run.journal.keys()].map(file => path.relative(config.projectDir, file) || file)
-    if (changed.length) lines.push(`changed: ${changed.slice(0, 10).join(', ')}${changed.length > 10 ? ` (+${changed.length - 10} more)` : ''} · undo() puts them back`)
+    const changed = changedFiles(run)
+    if (changed.length) lines.push(`changed: ${listed(changed, 10)} · undo() puts them back`)
     for (const note of run.notes) lines.push(`note: ${note}`)
     if (run.loose.size) {
       const calls = [...new Set([...run.loose].map(call => call.label))]
       lines.push(`note: ${calls.slice(0, 3).join(', ')} ${calls.length === 1 ? 'was' : 'were'} called without await, so the result was never read (a promise is always truthy). Write: await exists(path)`)
     }
+    for (const [id, names] of late) lines.push(`note: run ${id} changed ${listed([...names], 10)} after its reply, from code that was not awaited · undo(${id}) puts back all its changes`)
+    late.clear()
     for (const text of strays.splice(0)) lines.push(`note: thrown outside the awaited code (by a timer, an event, or a promise without await): ${text}`)
     return lines.join('\n')
   }
@@ -329,11 +411,13 @@ export function createSession(config, events = {}) {
     } finally {
       run.signal.removeEventListener('abort', onAbort)
     }
-    // one turn of the event loop, so a promise this code rejected without awaiting it is reported in this reply
-    await new Promise(resolve => setImmediate(resolve))
+    // also gives a promise this code rejected without awaiting it the time to be reported in this reply
+    await finishWork(run, error !== null)
     remember(run)
     const reply = compose(run, code, filename, value, error)
     noteDeclared(code)
+    run.journal = new Map()
+    run.replied = true
     return reply
   }
 
