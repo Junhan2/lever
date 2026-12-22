@@ -306,7 +306,7 @@ sub names_file {
     while ($text =~ m{([^\s'"`=<>;|&()]*)\Q$name\E(?![\w.-])}g) {
       my $before = $1;
       next if $before =~ m{[\w.-]$};    # another name that ends like this one
-      $folder //= folder_of($pid) // return 1;
+      $folder //= folder_of($pid) // return defined info($pid);    # one that has just ended writes nothing
       my $full = $before =~ m{^/} ? "$before$name" : "$folder/$before$name";
       # a variable in the path: it may be this file when the process works where the job does
       if ($before =~ /[\$~*]/) { return 1 if is_near($folder, { %$of_job, $dir => 1 }, 0); next }
@@ -317,7 +317,7 @@ sub names_file {
   return 1 if $is_it->(join "\n", @args);
   for (grep { /\Q$name\E$/ } @args[1 .. $#args]) {    # one whole argument, which may have spaces: PATH, --out=PATH, file:PATH
     my $given = s/^(?:-[\w-]+=|\w+:(?:\/\/)?)//r;
-    $folder //= folder_of($pid) // return 1;
+    $folder //= folder_of($pid) // return defined info($pid);    # one that has just ended writes nothing
     return 1 if (real($given =~ m{^/} ? $given : "$folder/$given") // '') eq $path;
   }
   for (grep { !/^-/ } @args[1 .. ($#args > 3 ? 3 : $#args)]) {
