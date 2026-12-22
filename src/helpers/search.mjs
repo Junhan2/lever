@@ -448,11 +448,14 @@ export function createSearch(env) {
     const visit = async (file, loading) => {
       const data = await loading
       if (data === null || data.subarray(0, 8000).includes(0)) return
-      const lines = data.toString('utf8').split(/\r?\n/)
+      // the \r of a \r\n line end counts only for a pattern that can name it, as in the ripgrep search
+      const whole = data.toString('utf8').split('\n')
+      const lines = whole.map(line => (line.endsWith('\r') ? line.slice(0, -1) : line))
+      const tested = !options.fixed && /\\[rs]/.test(pattern) ? whole : lines
       let count = 0
       let lastAfterEnd = 0
       for (let index = 0; index < lines.length; index++) {
-        if (!regex.test(lines[index])) continue
+        if (!regex.test(tested[index])) continue
         count++
         if (options.mode !== 'content') continue
         if (matches.length >= options.max) {
@@ -465,7 +468,7 @@ export function createSearch(env) {
         if (options.after) {
           const end = Math.min(lines.length, index + 1 + options.after)
           let stop = index + 1
-          while (stop < end && !regex.test(lines[stop])) stop++
+          while (stop < end && !regex.test(tested[stop])) stop++
           if (stop > index + 1) item.after = lines.slice(index + 1, stop).map(l => cutLine(l))
           lastAfterEnd = stop
         } else lastAfterEnd = index + 1
