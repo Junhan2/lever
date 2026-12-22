@@ -36,6 +36,7 @@ export function createSession(config, events = {}) {
   const runs = new Map()
   const history = []
   const earlier = new Set() // names earlier runs declared, to explain "x is not defined"
+  const late = [] // what runs changed after their reply
   const strays = [] // errors code left behind: thrown by a timer or an event, or a promise nobody awaited
   const imported = new Map() // project files code has imported, with their change time at the first import
 
@@ -101,6 +102,7 @@ export function createSession(config, events = {}) {
       return await promise
     } finally {
       run.busy.delete(work)
+      if (run.replied) rememberLate(run)
     }
   }
 
@@ -288,6 +290,21 @@ export function createSession(config, events = {}) {
     if (history.length > KEEP_HISTORY) history.shift()
   }
 
+  /** Files a run changed after its reply (code behind a timer that nobody awaited): undo() covers them too, and the next
+   * reply names them. */
+  function rememberLate(run) {
+    if (run.journal.size === 0) return
+    const names = [...run.journal.keys()].map(file => path.relative(config.projectDir, file) || file)
+    late.push(`run ${run.id} changed ${names.join(', ')} after its reply, from code that was not awaited · undo(${run.id}) puts back all its changes`)
+    const first = history.findIndex(entry => entry.id === run.id)
+    if (first !== -1) {
+      const [entry] = history.splice(first, 1)
+      run.journal = new Map([...run.journal, ...entry.journal]) // the oldest content of each file counts
+    }
+    remember(run)
+    run.journal = new Map()
+  }
+
   function describeError(error, code, filename) {
     if (error?.name === 'RunStopped') return `Stopped: ${error.message}`
     let text = errorText(error)
@@ -334,6 +351,7 @@ export function createSession(config, events = {}) {
       const calls = [...new Set([...run.loose].map(call => call.label))]
       lines.push(`note: ${calls.slice(0, 3).join(', ')} ${calls.length === 1 ? 'was' : 'were'} called without await, so the result was never read (a promise is always truthy). Write: await exists(path)`)
     }
+    for (const text of late.splice(0)) lines.push(`note: ${text}`)
     for (const text of strays.splice(0)) lines.push(`note: thrown outside the awaited code (by a timer, an event, or a promise without await): ${text}`)
     return lines.join('\n')
   }
@@ -383,6 +401,8 @@ export function createSession(config, events = {}) {
     remember(run)
     const reply = compose(run, code, filename, value, error)
     noteDeclared(code)
+    run.journal = new Map()
+    run.replied = true
     return reply
   }
 

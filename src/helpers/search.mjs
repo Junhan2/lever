@@ -180,7 +180,8 @@ export function createSearch(env) {
 
   /** Leaves out what a permission rule keeps from being read, and says how many. */
   const visible = (items, fileOf, run) => {
-    const hidden = new Set([...new Set(items.map(fileOf))].filter(file => env.guard.hidden(absolute(file))))
+    const folders = new Map()
+    const hidden = new Set([...new Set(items.map(fileOf))].filter(file => env.guard.hidden(absolute(file), folders)))
     if (hidden.size === 0) return items
     run.note([`left out ${hidden.size} file${hidden.size === 1 ? '' : 's'} that permission rules keep from being read`])
     return items.filter(item => !hidden.has(fileOf(item)))

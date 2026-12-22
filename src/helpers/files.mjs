@@ -22,14 +22,19 @@ function fileData(content) {
   if (typeof content === 'string' || ArrayBuffer.isView(content)) return content
   if (types.isAnyArrayBuffer(content)) return new Uint8Array(content)
   if (isShellResult(content)) return content.stdout
-  const wrong =
-    content === undefined ? 'undefined'
-    : typeof content === 'function' ? 'a function'
-    : typeof content?.then === 'function' ? 'a promise (is an await missing?)'
+  const refuse = what => {
+    throw new TypeError(`write(path, content): the content is ${what}; nothing was written`)
+  }
+  if (content === undefined) refuse('undefined')
+  if (typeof content === 'function') refuse('a function')
+  const lost = value =>
+    typeof value?.then === 'function' ? 'a promise (is an await missing?)'
     : types.isMap(content) || types.isSet(content) ? 'a Map or Set, which JSON writes as {} (spread it into an array first)'
     : null
-  if (wrong) throw new TypeError(`write(path, content): the content is ${wrong}; nothing was written`)
-  return `${JSON.stringify(content, null, 2)}\n`
+  return `${JSON.stringify(content, (key, value) => {
+    const what = lost(value)
+    return what ? refuse(key === '' ? what : `an object whose "${key}" is ${what}`) : value
+  }, 2)}\n`
 }
 
 /** The text of an edit. A missing one is a mistake in the code: as an empty string it would delete what it replaces. */
@@ -190,6 +195,8 @@ export function createFiles(env) {
       if (error.code === 'ENOENT') return null
       throw error
     })
+    // the mode, for a file that is deleted later and has to be made again
+    if (before) before.mode = (await fs.stat(file)).mode
     run.journal.set(file, before)
   }
 
@@ -362,8 +369,9 @@ export function createFiles(env) {
       throw await explain(error, 'ls', dir)
     })
     run.step({ kind: 'ls', label: shown(dir), ok: true })
+    const folders = new Map()
     return entries
-      .filter(entry => !env.guard.hidden?.(path.join(dir, entry.name)))
+      .filter(entry => !env.guard.hidden?.(path.join(dir, entry.name), folders))
       .map(entry => (entry.isDirectory() ? `${entry.name}/` : entry.name))
       .sort()
   }
@@ -395,6 +403,7 @@ export function createFiles(env) {
         else {
           await fs.mkdir(path.dirname(file), { recursive: true })
           await fs.writeFile(file, before)
+          if (now === null) await fs.chmod(file, before.mode)
         }
         restored.push(shown(file))
         if (own) run.journal.delete(file)
@@ -405,6 +414,7 @@ export function createFiles(env) {
       // its journal is empty now, so the run leaves nothing in the history
     } else if (left.size) Object.assign(target, { journal: left, partly: true })
     else env.history.splice(env.history.indexOf(target), 1)
+    if (restored.length) run.note([`undo of run ${target.id} put back ${restored.slice(0, 10).join(', ')}${restored.length > 10 ? ` (+${restored.length - 10} more)` : ''}`])
     run.step({ kind: 'undo', label: `run ${target.id}`, ok: true, changed: restored.length > 0 })
     return { run: target.id, restored, skipped, ...(left.size ? { note: `skipped files changed since; undo(${target.id}, {force: true}) puts them back anyway` } : {}) }
   }

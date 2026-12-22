@@ -152,3 +152,40 @@ echo ${'$(echo RAN)'}`.text(), 'ok\n$(echo RAN)')
   assert.equal(await $`echo "$(cat ${'a b.txt'}) $((1<<3)) ${'c d'}"`.text(), 'inside 8 c d')
   assert.equal(await $`printf '%s,' ${['a b', "c'd"]} ${'#1'}`.text(), "a b,c'd,#1,")
 })
+
+test('nested forms get the text bash would', { skip: process.platform === 'win32' }, async () => {
+  const $ = createShell(makeEnv(project()))
+  assert.equal(await $`echo "{\\\"name\\\": \\\"x\\\"}"`.text(), '{"name": "x"}') // escaped for JavaScript and the shell
+  assert.equal(await $`echo "$(cat <<'EOF'
+fix: the \"new\" flag
+EOF
+)"`.text(), 'fix: the "new" flag')
+  assert.equal(await $`true # it's off\necho ok`.text(), 'ok')
+  assert.equal(await $`cat <<END-X\n{\"a\": 1}\nEND-X`.text(), '{"a": 1}')
+  assert.equal(await $`cat <<EOF
+${'x'}EOF
+\"q\"
+EOF`.text(), 'xEOF\n"q"')
+  assert.equal(await $`echo ${'x'}#t "$(printf %s '{\"a\":1}')" "a\\\\" '{\"k\":1}'`.text(), 'x#t {"a":1} a\\ {"k":1}')
+  assert.equal((await $`(echo a; echo b) | tee >(sleep 0.2; wc -l) >/dev/null`.text()).trim(), '2')
+})
+
+test('a value is never read as a command, and where its quoting is not certain the command is refused', { skip: process.platform === 'win32' }, async () => {
+  const $ = createShell(makeEnv(project()))
+  const x = "'; echo RAN; ' $(echo RAN)"
+  assert.equal(await $`printf %s "\\\$(a" "${x}"`.text(), `$(a${x}`)
+  assert.equal(await $`printf %s \x27a ${x}\x27`.text(), `a ${x}`)
+  assert.equal(await $`printf '%s,' a\ #b ${x}`.text(), `a #b,${x},`)
+  assert.equal(await $`printf %s "\`echo k # c\` ${x}"`.text(), `k ${x}`)
+  assert.throws(() => $`cat <<EOF
+$(printf %s ${x})
+EOF`, /not certain/)
+  assert.throws(() => $`echo "$(case a in a) echo b;; esac) ${x}"`, /not certain/)
+  assert.throws(() => $`cat <<EOF
+E${'OF\necho RAN'}
+EOF`, /end the here-document/)
+  assert.equal(await $`cat <<EOF
+  EOF
+${x}
+EOF`.text(), `  EOF\n${x}`)
+})

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -71,4 +71,13 @@ test('rules see the folder of a command, and a hook that wants another input sto
   assert.match((await guard.before('Bash', { command: 'rm a' }, `${dir}/odd\\`)).deny, /permission rule/)
   const run = fakeRun()
   await assert.rejects(checkStep({ guard }, run, 'Read', { file_path: '/a' }, 'a'), /another input/)
+})
+
+test('a denied file stays out of lists that reach it through a linked folder', { skip: process.platform === 'win32' }, async () => {
+  const dir = project({ permissions: { deny: ['Read(sub/secret)'] } })
+  mkdirSync(path.join(dir, 'sub'))
+  symlinkSync('sub', path.join(dir, 'lnk'))
+  const guard = createGuard({ projectDir: dir, hooks: 'on' })
+  assert.equal(guard.hidden(path.join(dir, 'lnk', 'secret')), true)
+  assert.equal(guard.hidden(path.join(dir, 'lnk', 'open')), false)
 })

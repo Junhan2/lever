@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -173,4 +173,16 @@ test('undo in the run that made the change takes back that change', async () => 
   const reply = await session.run('2', "await write('b.txt', 'bad'); return await undo()")
   assert.doesNotMatch(reply.text, /changed:/)
   assert.deepEqual(['a.txt', 'b.txt'].map(f => readFileSync(path.join(dir, f), 'utf8')), ['good', 'old'])
+})
+
+test('a change after the reply is named in the next one, and undo covers it; undo names files and keeps the mode', { skip: process.platform === 'win32' }, async () => {
+  const dir = project({ 'a.sh': '1' })
+  chmodSync(path.join(dir, 'a.sh'), 0o755)
+  const session = createSession(configFor(dir))
+  await session.run('1', "['a.sh'].forEach(async f => { await sleep(20); await write(f, '2') })")
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.match((await session.run('2', "await $`rm a.sh`; 'x'")).text, /run 1 changed a\.sh after its reply/)
+  assert.match((await session.run('3', 'await undo(1, { force: true })')).text, /undo of run 1 put back a\.sh/)
+  assert.equal(readFileSync(path.join(dir, 'a.sh'), 'utf8'), '1')
+  assert.equal(statSync(path.join(dir, 'a.sh')).mode & 0o777, 0o755)
 })

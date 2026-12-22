@@ -244,7 +244,7 @@ export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
   }
 
   /** True when a permission rule keeps this file from being read, so listings and search results leave it out. */
-  const hidden = file => current().rules.hidden(file)
+  const hidden = (file, folders) => current().rules.hidden(file, folders)
 
   return { before, after, hidden }
 }

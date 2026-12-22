@@ -13,14 +13,14 @@ const OPTIONS = ['cwd', 'env', 'timeout', 'nothrow', 'input', 'quiet']
 /** What a command chains, for the hint when code calls a method that other shells have and this one does not. */
 export const CHAIN = '.nothrow() .cwd(dir) .env({…}) .timeout(ms) .input(text) .quiet(), then .text() .lines() .json()'
 
-// After the shell has exited, its output is complete after this many checks without any (or this many in all). Checks,
-// not time: when the code blocks the thread, output waits to be read, and each check lets some through.
+// How long a command waits, after its shell has exited, for what still holds its output: about a second, for `>(…)` and
+// short work in the background. Counted in checks: when the code blocks the thread, each check lets output through.
 const LEFTOVER_CHECK = 25
-const LEFTOVER_QUIET = 4
 const LEFTOVER_MAX = 40
 
 const ESCAPE = /\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r?\n)|([\s\S]))/y
-const HEREDOC = /<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1/y
+const HEREDOC = /<<(-?)[ \t]*(['"]?)(\w[\w.-]*)\2/y
+const CASE = /\bcase\s[\s\S]*\sin\b/ // its patterns end with a ) that closes nothing
 const TEMPLATE_ESCAPES = { n: '\n', r: '\r', t: '\t', '\\': '\\', '`': '`', $: '$' }
 
 /** The command for a template: its raw parts, with `insert(index, place)` between them.
@@ -30,48 +30,65 @@ const TEMPLATE_ESCAPES = { n: '\n', r: '\r', t: '\t', '\\': '\\', '`': '`', $: '
  * other backslash was written for the shell and stays. An escaped quote stays where the shell reads it as one; in single
  * quotes and here-documents, where it would not, it is the quote.
  *
- * place: { quoted: null | '"' | "'" | "$'", heredoc: null | { end, literal }, comment } says where a value lands. */
+ * place says where a value lands: { quoted: null | '"' | "'" | "$'", heredoc: null | { end, literal, body }, comment,
+ * line (of the here-document so far), unsure (the quotes cannot be told for certain) }. */
 function fillTemplate(parts, insert) {
   let quoted = null // the shell quote that is open
   let heredoc = null // the here-document that is open
   let comment = false
+  let escaped = false // a backslash for the shell stands right before
+  let unsure = false
   const outer = [] // what was open around each open $( ) or ` `
   const next = [] // here-documents that start after this line
   let line = '' // of the here-document
+  let valued = false // a value is part of that line
   let out = ''
+
   const endLine = () => {
-    if (line.trim() === heredoc.end) heredoc = next.shift() ?? null
+    if (isEnd(heredoc, line)) {
+      if (valued) throw endError(heredoc)
+      heredoc = next.shift() ?? null
+    } else if (heredoc) heredoc.body += `${line}\n`
     line = ''
+    valued = false
   }
-  /** Moves the state over one character that is not escaped. */
-  const pass = (c, following) => {
+  const leave = () => {
+    const top = outer.pop()
+    if (top.by === '(' && CASE.test(out.slice(top.start))) unsure = true
+    quoted = top.quoted
+  }
+  const enter = by => {
+    outer.push({ by, quoted, depth: -1, start: out.length })
+    quoted = null
+  }
+  /** Adds one character that no backslash escapes, and moves the state over it. */
+  const add = (c, following) => {
+    const before = out
+    out += c
     if (heredoc) return c === '\n' ? endLine() : void (line += c)
+    const top = outer.at(-1)
     if (comment) {
-      if (c !== '\n') return
+      if (c !== '\n' && !(c === '`' && top?.by === '`')) return
       comment = false
     }
     if (quoted === "'" || quoted === "$'") {
       if (c === "'") quoted = null
-      return
-    }
-    const top = outer.at(-1)
-    if (c === '`') {
-      if (top?.by === '`') quoted = outer.pop().quoted
-      else {
-        outer.push({ by: '`', quoted })
-        quoted = null
-      }
-    } else if (c === '$' && following === '(') {
-      outer.push({ by: '(', quoted, depth: -1 })
-      quoted = null
-    } else if (quoted === '"') {
+    } else if (c === '`') top?.by === '`' ? leave() : enter('`')
+    else if (c === '$' && following === '(') enter('(')
+    else if (quoted === '"') {
       if (c === '"') quoted = null
-    } else if (c === '"' || c === "'") quoted = c === "'" && out.at(-1) === '$' ? "$'" : c
+    } else if (c === '"' || c === "'") quoted = c === "'" && before.endsWith('$') ? "$'" : c
     else if (c === '(' && top?.by === '(') top.depth++
-    else if (c === ')' && top?.by === '(' && top.depth-- === 0) quoted = outer.pop().quoted
-    else if (c === '#' && /^$|[\s;(]$/.test(out)) comment = true
+    else if (c === ')' && top?.by === '(' && top.depth-- === 0) leave()
+    else if (c === '#' && /(^|[^\\][\s;(`]|^[\s;(`])$/.test(before)) comment = true
     else if (c === '\n' && next.length) heredoc = next.shift()
   }
+  /** Adds text the shell reads as it is, whatever stands in it: an escaped character, or a value. */
+  const addPlain = text => {
+    out += text
+    if (heredoc) line += text
+  }
+
   parts.forEach((raw, index) => {
     let i = 0
     while (i < raw.length) {
@@ -81,55 +98,77 @@ function fillTemplate(parts, insert) {
       if (escape) {
         const [whole, long, four, two, lineEnd, char] = escape
         i += whole.length
-        const code = Number.parseInt(long ?? four ?? two, 16)
         if (lineEnd) continue
         const reads = !heredoc && !comment && quoted !== "'" // whether the shell reads backslashes here
-        if (code <= 0x10ffff) out += String.fromCodePoint(code)
-        else if (char === '"') out += reads ? whole : char
-        else if (char === "'") out += reads && quoted !== '"' ? whole : char
-        else {
-          const text = TEMPLATE_ESCAPES[char] ?? whole
-          if (text === '`' || text === '\n' || text === '$') pass(text, raw[i])
-          out += text
-        }
-        // `\\` is a backslash for the shell, which then escapes the character that follows it
-        if (char === '\\' && reads && i < raw.length && raw[i] !== '\\') out += raw[i++]
+        const after = escaped
+        escaped = false
+        const code = Number.parseInt(long ?? four ?? two, 16)
+        const quote = char === '"' || char === "'"
+        const text = code <= 0x10ffff ? String.fromCodePoint(code) : quote ? char : TEMPLATE_ESCAPES[char]
+        if (after && text !== undefined) addPlain(text) // written as `\\\"`: the backslash for the shell is there already
+        else if (text === undefined || (quote && reads && !(char === "'" && quoted === '"'))) addPlain(whole)
+        else if (text === '\\') {
+          addPlain(text)
+          escaped = reads
+        } else add(text, raw[i])
+        continue
+      }
+      if (escaped) {
+        escaped = false
+        addPlain(c)
+        i++
         continue
       }
       HEREDOC.lastIndex = i
       const start = c === '<' && !heredoc && !comment && quoted === null && raw[i - 1] !== '<' ? HEREDOC.exec(raw) : null
+      const doc = start && { end: start[3], tabs: start[1] !== '', literal: start[2] !== '', body: '' }
       // only when its last line is there: 1<<n is arithmetic
-      if (start && [raw.slice(i), ...parts.slice(index + 1)].join('').split('\n').slice(1).some(each => each.trim() === start[2])) {
-        next.push({ end: start[2], literal: start[1] !== '' })
+      if (doc && [raw.slice(i), ...parts.slice(index + 1)].join('').split(/\n|\\n/).slice(1).some(each => isEnd(doc, each))) {
+        next.push(doc)
         out += start[0]
         i += start[0].length
         continue
       }
-      pass(c, raw[i + 1])
-      out += c
+      add(c, raw[i + 1])
       i++
     }
     if (index < parts.length - 1) {
-      const text = insert(index, { quoted, heredoc, comment })
-      if (heredoc) line += text.slice(text.lastIndexOf('\n') + 1)
+      const text = insert(index, { quoted, heredoc, comment, line, unsure: unsure || outer.some(each => each.by === '(' && CASE.test(out.slice(each.start))) })
       out += text
+      escaped = false
+      if (heredoc) {
+        const lines = (line + text).split('\n')
+        line = lines.pop()
+        heredoc.body += lines.map(each => `${each}\n`).join('')
+        valued = true
+      }
     }
   })
+  if (heredoc) endLine()
   return out
 }
 
-/** A value as text that means exactly that value where it lands in the command. */
-function placed(value, { quoted, heredoc, comment }) {
+/** Whether `line` ends the here-document, as the shell compares it. */
+const isEnd = ({ end, tabs }, line) => (tabs ? line.replace(/^\t+/, '') : line) === end
+
+const endError = ({ end }) => new Error(`$: a value makes the line ${end}, which would end the here-document early. Use another end word, or .input(text)`)
+
+/** A value as text that means exactly that value where it lands in the command. Where that cannot be told, it throws:
+ * a guess could run part of the value as a command. */
+function placed(value, { quoted, heredoc, comment, line, unsure }) {
   const list = Array.isArray(value)
   const plain = list ? value.map(quote).join(' ') : quote(value)
-  if (process.platform === 'win32' || !(quoted || heredoc || comment)) return plain
+  if (process.platform === 'win32' || !(quoted || heredoc || comment || unsure)) return plain
   const text = list ? value.join(' ') : String(value ?? '')
-  if (comment) return text.replace(/\s+/g, ' ')
+  if (comment) return text.replace(/[^\w@%+=:,./-]+/g, ' ')
   if (heredoc) {
-    if (text.split('\n').some(line => line.trim() === heredoc.end)) throw new Error(`$: a value has the line ${heredoc.end}, which would end the here-document early. Use another end word, or .input(text)`)
-    return heredoc.literal ? text : text.replace(/[\\$`]/g, '\\$&')
+    if ((line + text).split('\n').slice(0, -1).some(each => isEnd(heredoc, each))) throw endError(heredoc)
+    if (heredoc.literal || SAFE.test(text)) return text
+    if (/\$\([^)]*$/.test(heredoc.body + line) || (heredoc.body + line).split('`').length % 2 === 0) unsure = true
+    else return text.replace(/[\\$`]/g, '\\$&')
   }
-  if (text === '' || SAFE.test(text)) return text
+  if (text === '' || SAFE.test(text)) return quoted ? text : plain
+  if (unsure) throw new Error('$: this value stands inside $( ) where its quoting is not certain (a case statement or a here-document). Run the inner command on its own first, or pass the value with .env({ NAME: value }) and write "$NAME"')
   // the open quote is closed, the value stands in its own, and the quote opens again
   return `${quoted.at(-1)}${quote(text)}${quoted}`
 }
@@ -350,13 +389,8 @@ export function createShell(env) {
       // itself is done when the shell exits: what it wrote is read, and the process goes on until the session ends.
       child.on('exit', (code, signal) => {
         let checks = 0
-        let quiet = 0
-        let seen = -1
         const poll = setInterval(() => {
-          const size = outBytes + errBytes
-          quiet = size === seen ? quiet + 1 : 0
-          seen = size
-          if (!settled && quiet < LEFTOVER_QUIET && ++checks < LEFTOVER_MAX) return
+          if (!settled && ++checks < LEFTOVER_MAX) return
           clearInterval(poll)
           if (settled) return
           if (!timedOut && !run.signal.aborted) run.note([`$ left a process running that holds its output: ${short(finalCommand)}. It goes on until the session ends; its later output is not kept`])
