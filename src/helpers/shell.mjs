@@ -133,7 +133,7 @@ function fillTemplate(parts, insert) {
       i++
     }
     if (index < parts.length - 1) {
-      const text = insert(index, { quoted, heredoc, comment, line, unsure: unsure || outer.some(each => each.by === '(' && CASE.test(out.slice(each.start))) })
+      const text = insert(index, { quoted, heredoc, comment, line, unsure: unsure || escaped || outer.some(each => each.by === '(' && CASE.test(out.slice(each.start))) })
       out += text
       escaped = false
       if (heredoc) {
@@ -164,11 +164,11 @@ function placed(value, { quoted, heredoc, comment, line, unsure }) {
   if (heredoc) {
     if ((line + text).split('\n').slice(0, -1).some(each => isEnd(heredoc, each))) throw endError(heredoc)
     if (heredoc.literal || SAFE.test(text)) return text
-    if (/\$\([^)]*$/.test(heredoc.body + line) || (heredoc.body + line).split('`').length % 2 === 0) unsure = true
+    if (/\$\([^)]*$/.test(heredoc.body + line) || (heredoc.body + line).split('`').length % 2 === 0 || /(^|[^\\])(\\\\)*\\$/.test(line)) unsure = true
     else return text.replace(/[\\$`]/g, '\\$&')
   }
   if (text === '' || SAFE.test(text)) return quoted ? text : plain
-  if (unsure) throw new Error('$: this value stands inside $( ) where its quoting is not certain (a case statement or a here-document). Run the inner command on its own first, or pass the value with .env({ NAME: value }) and write "$NAME"')
+  if (unsure) throw new Error('$: this value stands right after a backslash, or inside $( ) with a case statement or in a here-document, where its quoting is not certain. Run the inner command on its own first, or pass the value with .env({ NAME: value }) and write "$NAME"')
   // the open quote is closed, the value stands in its own, and the quote opens again
   return `${quoted.at(-1)}${quote(text)}${quoted}`
 }

@@ -180,6 +180,9 @@ test('a value is never read as a command, and where its quoting is not certain t
   assert.throws(() => $`cat <<EOF
 $(printf %s ${x})
 EOF`, /not certain/)
+  for (const make of [() => $`echo "\\${x}"`, () => $`echo \\${x}`, () => $`cat <<EOF
+\\${x}
+EOF`]) assert.throws(make, /not certain/)
   assert.throws(() => $`echo "$(case a in a) echo b;; esac) ${x}"`, /not certain/)
   assert.throws(() => $`cat <<EOF
 E${'OF\necho RAN'}
