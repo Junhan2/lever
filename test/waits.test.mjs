@@ -48,6 +48,7 @@ describe('waits', { concurrency: true }, () => {
     const claude = path.join(dir, 'claude')
     copyFileSync(process.execPath, claude, constants.COPYFILE_FICLONE)
     writeFileSync(path.join(dir, 'agent.cjs'), `const { spawn } = require('node:child_process')
+      if (process.platform === 'linux') require('node:fs').writeFileSync('/proc/self/comm', 'claude') // node calls itself MainThread there
       const server = spawn(process.argv[3], ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', detached: true })
       spawn('bash', ['-c', '(echo a; sleep 3; echo last) > job.log 2>&1 &'], { stdio: 'ignore', detached: true })
       setTimeout(() => spawn('bash', ['-c', 'sleep 15; tail -1 job.log; ps -p 1 > /dev/null'], { stdio: 'inherit', detached: true }).on('close', () => { server.kill(); process.exit() }), 400)`)
