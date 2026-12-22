@@ -22,6 +22,7 @@ use Time::HiRes qw(time alarm);
 use Cwd ();
 use Fcntl qw(O_WRONLY O_CREAT O_APPEND O_EXCL O_NOFOLLOW);
 
+our $kept;     # whether another agent, which can start the job again, still runs above one that has ended
 our $asked;    # what arguments() gave during one look at all processes
 my $MAC = $^O eq 'darwin';
 my $TICK = 0.1;
@@ -69,6 +70,7 @@ sub watch {
   my $told = $loop && $loop ne 'for' && (stat $mark)[9];
   return if $told && ($loop ne 'endless' || time - $told < $GRACE);
   return if (wait_for($files, $seconds, 0))[0] ne 'ended';
+  return if $told && $kept;
   if ($told) {
     print STDERR "sleep: stopped this loop: what wrote ", names($files), " has ended, and what the loop waits for is not in it. Start it again if a new job will write there\n";
     kill 'TERM', getppid();
@@ -134,6 +136,7 @@ sub wait_for {
     }
     my $witnessed = grep { %{$_->{seen}} } @file;
     if ($witnessed && !$alive && ($look || $witnessed == @file)) {
+      $kept = grep { my ($p, $s) = split /:/, $_->{under}; my $i = $p && info($p); $i && $i->{start} == $s } map { values %{$_->{seen}} } @file;
       return 'ended', 0 if !grep { !$_->{settled} } @file;    # found out a moment ago, for this same command
       # one more look at who holds the files, and at who else could write them later
       my $new = scan(\@file, \%mine);
@@ -174,8 +177,15 @@ sub scan {
         return -1 if $mine->{$pid};
         # the job: up to what this wait has in common with it, or to the program that starts jobs
         my @job;
-        for (lineage($pid)) { last if $mine->{$_->{pid}} || is_root($_) || (@job && is_agent($_)); push @job, $_ }
-        $new += see($f, @job) if @job;
+        my $under = '';
+        for (lineage($pid)) {
+          last if $mine->{$_->{pid}} || is_root($_);
+          if (is_agent($_)) { $under = "$_->{pid}:$_->{start}"; last if @job }
+          push @job, $_;
+        }
+        next if !@job || !see($f, @job);
+        $f->{seen}{id_of(@job)}{under} = $under;
+        $new++;
       }
     }
   }
@@ -189,7 +199,7 @@ sub see {
   return 0 if $f->{seen}{$id};
   # an agent that a script started is a part of that script
   my $host = is_agent($job[0]) && !grep { is_script($_->{pid}) } @job[1 .. $#job];
-  $f->{seen}{$id} = { job => \@job, host => $host ? 1 : 0, folder => folder_of($job[0]{pid}) // '' };
+  $f->{seen}{$id} = { job => \@job, host => $host ? 1 : 0, under => '', folder => folder_of($job[0]{pid}) // '' };
   return 1;
 }
 
@@ -230,10 +240,14 @@ sub others {
       my @job;
       my $agent = 0;
       for (@line) { last if is_root($_) || ($agent = is_agent($_) || ($mine{$_->{pid}} && $_->{comm} =~ $AGENT)); push @job, $_ }
-      # an agent's own helpers (MCP servers) are started by no shell
-      my $by_shell = !$agent || grep { (arguments($_->{pid}))[0] =~ /sh$/ } @job;
+      # an agent's own helpers (MCP servers) are started by no shell; what tmux starts was typed into one
+      my $by_shell = !$agent || $line[@job]{comm} =~ /^(?:tmux|screen)/i || grep { (arguments($_->{pid}))[0] =~ /sh$/ } @job;
       $surely = $group{$i->{group}};
-      $related = $surely || ($i->{start} >= $first - $BEFORE && $by_shell && is_near(scalar folder_of($pid), \%folder, $i->{start} >= $first && $args[0] =~ m{(?:^|/)(?:python|node|ruby|perl|java|php|bun|deno|\w*sh$)}));
+      # a script that made itself a daemon: under no agent, and newer than the job, as is all above it up to what it shares
+      # with this wait
+      my ($top) = grep { $_ == $#job || $mine{$job[$_ + 1]{pid}} } 0 .. $#job;
+      my $daemon = $first && !$agent && $job[$top]{start} >= $first && $args[0] =~ m{(?:^|/)(?:python|node|ruby|perl|java|php|bun|deno|\w*sh$)};
+      $related = $surely || ($i->{start} >= $first - $BEFORE && $by_shell && is_near(scalar folder_of($pid), \%folder, $daemon));
     }
     next if !$surely && !$related;
     for my $f (@$file) {
@@ -251,17 +265,18 @@ sub id_of { join ',', map { "$_->{pid}:$_->{start}:$_->{group}" } @_ }
 
 sub is_root { $_[0]{pid} == 1 || $_[0]{comm} =~ $ROOT }
 
-# An agent that was started for one task (claude -p, codex exec) is a job like any other.
+# An agent that was started for one task (claude -p, codex exec or e) is a job like any other.
 sub is_agent {
   my ($i) = @_;
-  return $i->{comm} =~ $AGENT && !grep { /^(?:-p|--print|exec|run)$/ } arguments($i->{pid});
+  my $once = $i->{comm} =~ /^codex/i ? qr/^(?:exec|e|review)$/ : qr/^(?:-p|--print|exec|run)$/;
+  return $i->{comm} =~ $AGENT && !grep { $_ =~ $once } arguments($i->{pid});
 }
 
 # Whether a folder is one of the job's, above it or below it. A script that made itself a daemon works in /, so
-# there it counts when it is new.
+# there it counts when it may be one.
 sub is_near {
-  my ($folder, $of_job, $is_new) = @_;
-  return $is_new if !defined $folder || $folder eq '/';
+  my ($folder, $of_job, $daemon) = @_;
+  return $daemon if !defined $folder || $folder eq '/';
   my $home = $ENV{HOME} // '/';
   for (keys %$of_job) {
     return 1 if $_ eq $folder;
@@ -291,7 +306,7 @@ sub names_file {
     while ($text =~ m{([^\s'"`=<>;|&()]*)\Q$name\E(?![\w.-])}g) {
       my $before = $1;
       next if $before =~ m{[\w.-]$};    # another name that ends like this one
-      $folder //= folder_of($pid) // return 1;
+      $folder //= folder_of($pid) // return defined info($pid);    # one that has just ended writes nothing
       my $full = $before =~ m{^/} ? "$before$name" : "$folder/$before$name";
       # a variable in the path: it may be this file when the process works where the job does
       if ($before =~ /[\$~*]/) { return 1 if is_near($folder, { %$of_job, $dir => 1 }, 0); next }
@@ -300,6 +315,11 @@ sub names_file {
     return 0;
   };
   return 1 if $is_it->(join "\n", @args);
+  for (grep { /\Q$name\E$/ } @args[1 .. $#args]) {    # one whole argument, which may have spaces: PATH, --out=PATH, file:PATH
+    my $given = s/^(?:-[\w-]+=|\w+:(?:\/\/)?)//r;
+    $folder //= folder_of($pid) // return defined info($pid);    # one that has just ended writes nothing
+    return 1 if (real($given =~ m{^/} ? $given : "$folder/$given") // '') eq $path;
+  }
   for (grep { !/^-/ } @args[1 .. ($#args > 3 ? 3 : $#args)]) {
     $folder //= folder_of($pid) // last;
     my $script = m{^/} ? $_ : "$folder/$_";
@@ -357,7 +377,7 @@ sub remember {
   # what is settled is told to this command only: for the next one, a new job may write the same file
   unlink $name if $settled;
   my $first = $settled ? state_of($f->{path}) : '-';
-  touch($settled ? "$name-" . getppid() : $name, join "\n", $first, map { my $s = $_; join "\t", $s->{maybe} ? 2 : $s->{host}, join(' ', map { "$_->{pid}:$_->{start}:$_->{group}" } @{$s->{job}}), $s->{folder} } values %{$f->{seen}});
+  touch($settled ? "$name-" . getppid() : $name, join "\n", $first, map { my $s = $_; join "\t", $s->{maybe} ? 2 : $s->{host}, join(' ', map { "$_->{pid}:$_->{start}:$_->{group}" } @{$s->{job}}), $s->{under}, $s->{folder} } values %{$f->{seen}});
 }
 
 sub remembered {
@@ -372,9 +392,9 @@ sub remembered {
   return \%seen if $first eq '-' ? $age > $FRESH : $first ne state_of($path);
   my $settled = $first ne '-' && $age < $LOOK_AGAIN;
   for my $line (@lines) {
-    my ($host, $job, $folder) = split /\t/, $line, 3;
+    my ($host, $job, $under, $folder) = split /\t/, $line, 4;
     my @job = map { my ($p, $s, $g) = split /:/; { pid => $p, start => $s, group => $g } } split ' ', $job;
-    $seen{join ',', split ' ', $job} = { job => \@job, host => $host == 1, maybe => $host == 2, folder => $folder // '' } if @job;
+    $seen{join ',', split ' ', $job} = { job => \@job, host => $host == 1, maybe => $host == 2, under => $under // '', folder => $folder // '' } if @job;
   }
   return \%seen, $settled;
 }
@@ -561,6 +581,8 @@ sub reads {
   $name = known($name);
   if ($name =~ /^(?:echo|printf|seq|date|uptime|true|false|:|break|continue|exit|tr|\d+)$/ || ($name =~ /^(?:df|ps|pgrep)$/ && !@{$c->{loop}})) {
     # words, or how things stand now
+  } elsif ($name eq 'kill' && @args && $args[0]{text} eq '-0' && !@{$c->{loop}}) {
+    # whether a process runs now
   } elsif ($name eq '[' || $name eq '[[' || $name eq 'test') {
     # -f x, -s x and the like ask about a file; the rest compares text
     die if grep { $_->{text} =~ /^-(?:nt|ot|ef)$/ } @args;

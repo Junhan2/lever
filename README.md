@@ -172,7 +172,7 @@ sleep: back after 41.3 of 290 s: what wrote build.log has ended
 ld: symbol(s) not found for architecture arm64
 ```
 
-The model learns nothing new. A counted loop runs out at once. An endless one (`until grep -q done build.log; do sleep 5; done`) that can never succeed is stopped 30 seconds later, and says so, when the whole command does nothing but look at files.
+The model learns nothing new. A counted loop (`for i in 1 2 3`) runs out at once. An endless one (`until grep -q done build.log; do sleep 5; done`) whose job has ended without the line is stopped 30 seconds later, and says so, when the whole command does nothing but look at files. It goes on when another agent that is still open ran the job, because that agent may fix the code and build again.
 
 **`until()`, a question that waits for its answer.** It is asked again when a file it looked at changes, and returns when the answer is yes. When the answer can never be yes, it says that at once and shows the end of the log:
 
@@ -192,9 +192,9 @@ In three such rounds with builds of this version, 8 of the 15 runs before took m
 
 A sleep returns early only when all of this holds: it saw a process write the file; that process and the scripts above it have ended; nothing else that this shell started runs; nothing runs that a shell started since shortly before the job in the same folder, or in one above or below it; and no process names the file on its command line or in its script. What only looks at files does not count. In every other case it sleeps as long as it was told to. `node bench/waits-soak.mjs` starts random jobs of nineteen kinds and compares the file at the early return with the file at the end.
 
-- It cannot see a job of another user, in a container or on another machine, or anything from inside a sandbox. That means a full sleep. So does a server that somebody started in the same folder at about the same time as the job; `until()` answers then too, and names the server.
+- It cannot see a job of another user, in a container or on another machine, or anything from inside a sandbox. That means a full sleep, unless a program it can see wrote the same file before. So does a server that somebody started in the same folder at about the same time as the job; `until()` answers then too, and names the server.
 - It cannot know that somebody will start the job again later.
-- It cannot know that a program which was running long before the job (a build daemon), or which works in another folder, will write the file later when nothing names the file. Then a look can come too early, as after any sleep that is too short.
+- It cannot know that a program will write the file later when nothing names the file and the program was running more than a minute before the job (a build daemon, a script that starts each step detached), works in another folder, or is a compiled service that moved to `/`. Then a look can come too early, as after any sleep that is too short.
 - It needs macOS or Linux, and `/usr/bin/perl`. Without them, `sleep` is the system's.
 - `lever waits` shows whether it is on and how much sleep was saved. `lever waits off` takes it out. `LEVER_WAITS=off` turns it off inside lever's own commands.
 

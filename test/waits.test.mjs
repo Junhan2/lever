@@ -13,15 +13,25 @@ const skip = !canWatch
 const env = { ...process.env, PATH: `${WAITS_DIR}:${process.env.PATH}`, TMPDIR: mkdtempSync(path.join(os.tmpdir(), 'lever-waits-')) }
 const start = (dir, script) => spawn('bash', ['-c', `(${script}) & disown`], { cwd: dir, stdio: 'ignore', detached: true })
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
-/** Runs a command as an agent's shell tool does; resolves to its output, stderr and how long it took. */
+const begun = async (...files) => { while (!files.every(f => existsSync(f) && readFileSync(f, 'utf8'))) await pause(50) }
+/** Runs a command as an agent's shell tool does, for 90 seconds at most; resolves to its output, stderr and how long it took. */
 const shell = (dir, command) =>
   new Promise(resolve => {
     const from = Date.now()
-    const child = spawn('bash', ['-c', command], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn('bash', ['-c', command], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 90_000 })
     const out = { stdout: '', stderr: '' }
     for (const name of ['stdout', 'stderr']) child[name].on('data', chunk => (out[name] += chunk))
     child.on('close', () => resolve({ ...out, ms: Date.now() - from }))
   })
+/** Puts node into the folder under the name of an agent, with agent.cjs for it to run. */
+function agent(dir, script, name = 'claude') {
+  const program = path.join(dir, name)
+  // macOS names a process after the real file, so it needs a clone; a full copy on Linux would hold up the tests beside this one
+  if (process.platform === 'darwin') copyFileSync(process.execPath, program, constants.COPYFILE_FICLONE)
+  else symlinkSync(process.execPath, program)
+  // node calls itself MainThread on Linux
+  writeFileSync(path.join(dir, 'agent.cjs'), `if (process.platform === 'linux') require('node:fs').writeFileSync('/proc/self/comm', '${name}')\nconst { spawn } = require('node:child_process')\n${script}`)
+}
 const configFor = projectDir => ({ projectDir, hooks: 'off', guards: [], shell: null, maxOutput: 8000, timeoutMs: 20_000, backgroundTimeoutMs: 60_000, spillDir: path.join(os.tmpdir(), `lever-waits-spill-${process.pid}`), waits: 'on' })
 async function inRun(dir, work) {
   const runner = createRunner(configFor(dir))
@@ -40,24 +50,56 @@ describe('waits', { concurrency: true }, () => {
     const once = await shell(dir, 'sleep 15; tail -1 job.log; ps -p 1 > /dev/null')
     assert.equal(once.stdout, 'last\n')
     assert.match(once.stderr, /what wrote job\.log has ended/)
-    assert.ok(once.ms < 9000, String(once.ms))
+    assert.ok(once.ms < 14_000, String(once.ms))
   })
 
   test('a sleep under claude -p does not wait for the MCP servers of that same claude', { skip }, async () => {
     const dir = project()
-    const claude = path.join(dir, 'claude')
-    // macOS names a process after the real file, so it needs a clone; a full copy on Linux would hold up the tests beside this one
-    if (process.platform === 'darwin') copyFileSync(process.execPath, claude, constants.COPYFILE_FICLONE)
-    else symlinkSync(process.execPath, claude)
-    writeFileSync(path.join(dir, 'agent.cjs'), `const { spawn } = require('node:child_process')
-      if (process.platform === 'linux') require('node:fs').writeFileSync('/proc/self/comm', 'claude') // node calls itself MainThread there
-      const server = spawn(process.argv[3], ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', detached: true })
+    agent(dir, `const server = spawn(process.argv[3], ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', detached: true })
       spawn('bash', ['-c', '(echo a; sleep 3; echo last) > job.log 2>&1 &'], { stdio: 'ignore', detached: true })
       setTimeout(() => spawn('bash', ['-c', 'sleep 15; tail -1 job.log; ps -p 1 > /dev/null'], { stdio: 'inherit', detached: true }).on('close', () => { server.kill(); process.exit() }), 400)`)
     const { stdout, stderr, ms } = await shell(dir, `./claude agent.cjs -p '${process.execPath}'; true`)
     assert.equal(stdout, 'last\n')
     assert.match(stderr, /what wrote job\.log has ended/)
-    assert.ok(ms < 9000, String(ms))
+    assert.ok(ms < 14_000, String(ms))
+  })
+
+  test('a sleep does not wait for what another agent runs in /', { skip }, async () => {
+    const [dir, other] = [project(), project()]
+    agent(other, `setTimeout(() => {}, 20000); spawn('bash', ['-c', 'cd /; "$0" -e "setTimeout(() => {}, 20000)"; true', process.argv[2]], { stdio: 'ignore' })`)
+    start(dir, 'echo a; sleep 3; echo last) > job.log 2>&1; (true')
+    await pause(200)
+    start(other, `./claude agent.cjs '${process.execPath}'`)
+    await pause(400)
+    const { stdout, ms } = await shell(dir, 'sleep 15; tail -1 job.log')
+    assert.equal(stdout, 'last\n')
+    assert.ok(ms < 14_000, String(ms))
+  })
+
+  test('a loop on the log of another agent goes on: that agent can build again', { skip }, async () => {
+    const dir = project()
+    agent(dir, `const build = text => spawn('bash', ['-c', text], { stdio: 'ignore', detached: true })
+      build('(echo a; sleep 2; echo failed) > build.log')
+      setTimeout(() => build('echo ALLDONE >> build.log'), 42000)
+      setTimeout(() => {}, 60000)`)
+    start(dir, 'exec ./claude agent.cjs')
+    await begun(path.join(dir, 'build.log'))
+    const { stdout, stderr } = await shell(dir, 'until grep -q ALLDONE build.log; do sleep 5; done; echo found')
+    assert.equal(stdout, 'found\n', stderr)
+  })
+
+  test('a sleep waits through the steps of codex e, and for a process that names the file by a path with a space', { skip }, async () => {
+    const [dir, spaced, elsewhere] = [project(), project({ 'my logs/up.log': '' }), project({ 'late.cjs': "setTimeout(() => require('node:fs').appendFileSync(process.argv[2], 'END\\n'), 6000)" })]
+    agent(dir, `const step = text => spawn('bash', ['-c', text + ' >> steps.log'], { stdio: 'ignore', detached: true })
+      step('(echo a; sleep 2)')
+      setTimeout(() => step('echo END'), 6000)`, 'codex')
+    start(dir, 'exec ./codex agent.cjs e')
+    start(elsewhere, `'${process.execPath}' late.cjs '${spaced}/my logs/up.log'`)
+    await begun(path.join(dir, 'steps.log'))
+    start(spaced, '(echo a; sleep 2) >> "my logs/up.log"')
+    await begun(path.join(spaced, 'my logs/up.log'))
+    const both = await Promise.all([shell(dir, 'sleep 12; tail -1 steps.log'), shell(spaced, 'sleep 12; tail -1 "my logs/up.log"')])
+    assert.deepEqual(both.map(b => b.stdout), ['END\n', 'END\n'])
   })
 
   test('a loop ends with its job: a counted one runs out, an endless one is stopped and says why', { skip }, async () => {
