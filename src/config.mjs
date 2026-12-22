@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 export const NAME = 'lever'
-export const VERSION = '0.1.0'
+export const VERSION = '0.2.0'
 
 const DEFAULTS = {
   maxOutput: 8000, // characters of text one run may return before the rest goes to a file
