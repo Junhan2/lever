@@ -36,22 +36,36 @@ test('a sleep ends when the job that writes the file it looks at next has ended'
   const dir = project()
   start(dir, 'echo a; sleep 1; echo last) > job.log 2>&1; (true')
   await pause(400)
-  const once = await shell(dir, 'sleep 15; tail -1 job.log')
+  const once = await shell(dir, 'sleep 15; tail -1 job.log; ps -p 1 > /dev/null')
   assert.equal(once.stdout, 'last\n')
-  assert.match(once.stderr, /what was writing job\.log has ended/)
-  const loop = await shell(dir, `L=job.log; for i in 1 2 3; do grep -q nothing "$L" && break; perl -e 'select(undef,undef,undef,10)'; done; cat $L | tail -1`)
-  assert.equal(loop.stdout, 'last\n')
-  assert.ok(once.ms < 9000 && loop.ms < 9000, `${once.ms} ${loop.ms}`)
+  assert.match(once.stderr, /nothing writes job\.log any more/)
+  assert.ok(once.ms < 9000, String(once.ms))
+})
+
+test('a loop ends with its job: a counted one runs out, an endless one is stopped and says why', { skip }, async () => {
+  const dir = project()
+  start(dir, 'echo a; sleep 1; echo last) > job.log 2>&1; (true')
+  await pause(300)
+  const [counted, endless] = await Promise.all([
+    shell(dir, `L=job.log; for i in 1 2 3; do grep -q nothing "$L" && break; perl -e 'select(undef,undef,undef,10)'; done; cat $L | tail -1`),
+    shell(dir, 'until grep -q nothing job.log; do sleep 5; done; echo found'),
+  ])
+  assert.equal(counted.stdout, 'last\n')
+  assert.equal(endless.stdout, '')
+  assert.match(endless.stderr, /this loop can never end: job\.log will not change any more/)
+  assert.ok(counted.ms < 9000 && endless.ms < 9000, `${counted.ms} ${endless.ms}`)
 })
 
 test('a sleep takes its time while the job can still write: between its steps, or through what it left behind', { skip }, async () => {
-  const dir = project({ 'steps.sh': 'for i in 1 2 3; do (echo s$i; sleep 0.4) >> steps.log; sleep 0.5; done\necho END >> steps.log\n', 'child.sh': '(sleep 2; echo END >> child.log) > /dev/null 2>&1 &\necho parent\nsleep 0.6\n' })
+  const dir = project({ 'steps.sh': 'for i in 1 2 3; do (echo s$i; sleep 0.4) >> steps.log; sleep 0.5; done\necho END >> steps.log\n', 'queued.sh': '(sleep 2.5; echo END >> old.log)\n', 'child.sh': '(sleep 2; echo END >> child.log) > /dev/null 2>&1 &\necho parent\nsleep 0.6\n' })
   start(dir, 'bash steps.sh')
   start(dir, 'bash child.sh > child.log')
+  start(dir, '(echo a; sleep 0.8) > old.log; bash queued.sh')
   await pause(300)
-  const [steps, child, other] = await Promise.all([shell(dir, 'sleep 12; tail -1 steps.log'), shell(dir, 'sleep 12; tail -1 child.log'), shell(dir, 'sleep 2; tail -1 child.log; git --version > /dev/null')])
+  const [steps, child, queued, other] = await Promise.all([shell(dir, 'sleep 12; tail -1 steps.log'), shell(dir, 'sleep 12; tail -1 child.log'), shell(dir, 'sleep 12; tail -1 old.log'), shell(dir, 'sleep 2; tail -1 child.log; git --version > /dev/null')])
   assert.equal(steps.stdout, 'END\n')
   assert.equal(child.stdout, 'END\n')
+  assert.equal(queued.stdout, 'END\n')
   assert.ok(other.ms >= 1950) // more than a look at files: time itself may matter
 })
 
@@ -61,7 +75,7 @@ test('until answers when it is true, and says when it never can be', { skip }, a
     assert.match(yes.text, /^exit 0\n/)
     const never = await run("await $`(echo a; sleep 0.5; echo boom) > dead.log 2>&1 &`; await until(() => grep(/^exit/, 'dead.log'))")
     assert.equal(never.isError, true)
-    assert.match(never.text, /never be true: what was writing dead\.log has ended[\s\S]*boom/)
+    assert.match(never.text, /never be true: nothing writes dead\.log any more[\s\S]*boom/)
     assert.match((await run("await $`(echo one; sleep 0.5; echo two) > all.log &`; return (await until('all.log')).split('\\n')")).text, /^\["one","two",""\]/)
   })
 })
@@ -71,6 +85,8 @@ test('until: not yet, no at the limit, and mistakes in the question', { skip }, 
     assert.match((await run("setTimeout(() => write('late.json', { port: 1 }), 300); return (await until(async () => JSON.parse(await read('late.json')))).port")).text, /^1\n/)
     assert.match((await run('let n = 0; return await until(() => $`test ${++n} -ge 3`.then(() => n))')).text, /^3\n/)
     assert.match((await run("await until(() => exists('no'), { timeout: 300 })")).text, /not true after \d+ ms: exists\('no'\)\. The last look gave false/)
+    assert.match((await run("await until(() => true, { timeout: '2s' })")).text, /timeout is a number of milliseconds, got "2s"/)
+    assert.match((await run("await $`(echo a) > t.log`; const from = Date.now(); return await until(async () => (await read('t.log')) && Date.now() - from > 900)")).text, /^true\n/)
     assert.match((await run("await until(() => grep(oops, 'x'))")).text, /^ReferenceError: oops is not defined/)
   })
 })

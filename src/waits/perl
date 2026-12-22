@@ -1,13 +1,13 @@
 #!/bin/sh
 # Agents that are kept from calling sleep write `perl -e 'select(undef,undef,undef,10)'` instead. That one form goes to
 # the sleep beside this file; anything else goes to the real perl unchanged.
-here=${0%/*}
 if [ $# -eq 2 ] && [ "$1" = -e ]; then
+  seconds=${2#'select(undef,undef,undef,'}
+  seconds=${seconds%';'}
+  seconds=${seconds%')'}
   case $2 in
-    'select(undef,undef,undef,'*')' | 'select(undef,undef,undef,'*');')
-      seconds=${2#'select(undef,undef,undef,'}
-      seconds=${seconds%%)*}
-      case $seconds in '' | *[!0-9.]*) ;; *) exec "$here/sleep" "$seconds" ;; esac
+    "select(undef,undef,undef,$seconds)" | "select(undef,undef,undef,$seconds);")
+      case $seconds in '' | *[!0-9.]* | *.*.*) ;; *) exec "${0%/*}/sleep" "$seconds" ;; esac
       ;;
   esac
 fi

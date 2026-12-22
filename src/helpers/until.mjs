@@ -9,7 +9,7 @@ import { isShellResult, render, seconds, short } from '../format.mjs'
 
 /** The folder with the sleep and perl that lever's commands use in place of the system's (see waits/sleep). */
 export const WAITS_DIR = fileURLToPath(new URL('../waits', import.meta.url))
-const SLEEP = path.join(WAITS_DIR, 'sleep')
+const STILL = path.join(WAITS_DIR, 'still.pl')
 export const canWatch = process.platform !== 'win32' && existsSync('/usr/bin/perl')
 
 const TICK = 50 // how often the files' size and time are looked at
@@ -23,6 +23,9 @@ class UntilError extends Error {
     this.name = 'UntilError'
   }
 }
+
+// A question that asks about the time, or about what other runs left, can become true without a change in a file.
+const NOT_ONLY_FILES = /\b(?:Date|performance|hrtime|random|state|fetch)\b/
 
 /** Whether an answer means yes. grep finding nothing gives [], and a command that failed gives a result object. */
 function isYes(value) {
@@ -45,7 +48,7 @@ export function createUntil(env) {
   function watchWriters(files, onWriting) {
     const watch = { files: files.join('\0'), result: null, stop() {} }
     if (!canWatch) return watch
-    const child = spawn(SLEEP, ['--still', '864000', ...files], { stdio: ['ignore', 'pipe', 'ignore'] })
+    const child = spawn('/usr/bin/perl', [STILL, '--still', '864000', ...files], { stdio: ['ignore', 'pipe', 'ignore'] })
     env.onChild?.(child.pid, true)
     child.on('error', () => {})
     child.stdout.on('data', chunk => {
@@ -75,6 +78,7 @@ export function createUntil(env) {
   }
 
   async function ask(question, run, limit, label) {
+    const dependsOnMore = NOT_ONLY_FILES.test(String(question))
     let watch = null
     let last = null
     try {
@@ -96,10 +100,10 @@ export function createUntil(env) {
         }
         const cost = Date.now() - from
         const files = [...look.looked].filter(([, kind]) => kind === 'file').map(([file]) => file)
-        const onlyFiles = files.length > 0 && files.length === look.looked.size && files.every(existsSync)
+        const onlyFiles = !dependsOnMore && files.length > 0 && files.length === look.looked.size && files.every(existsSync)
         if (ended && onlyFiles && watch.files === files.join('\0')) {
           const ago = Number(watch.result[1])
-          throw new UntilError(`this will never be true: what was writing ${files.map(file => path.basename(file)).join(', ')} has ended${ago > 1 ? ` (last change ${seconds(ago * 1000)} ago)` : ''}, and ${label} is still not true.\n${files.slice(0, 2).map(lastLines).join('\n')}`)
+          throw new UntilError(`this will never be true: nothing writes ${files.map(file => path.basename(file)).join(', ')} any more${ago > 1 ? ` (last change ${seconds(ago * 1000)} ago)` : ''}, and ${label} is still not true.\n${files.slice(0, 2).map(lastLines).join('\n')}`)
         }
         if (watch && watch.files !== (onlyFiles ? files.join('\0') : '')) {
           watch.stop()
@@ -155,6 +159,7 @@ export function createUntil(env) {
   /** until(() => question, { timeout }) or until(file, { timeout }); timeout in ms. */
   return async function until(what, { timeout } = {}) {
     const run = env.run()
+    if (timeout !== undefined && !(typeof timeout === 'number' && timeout > 0)) throw new TypeError(`until(…, { timeout }): the timeout is a number of milliseconds, got ${JSON.stringify(timeout)}`)
     const start = Date.now()
     let lifted = false
     // Without a time limit of its own, a wait lasts as long as another run may; but while a job is seen writing the file

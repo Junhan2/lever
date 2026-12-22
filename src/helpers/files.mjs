@@ -221,9 +221,9 @@ export function createFiles(env) {
     const file = absolute(input, 'read')
     noteUnknown(run, 'read', options, ['from', 'to', 'encoding'], { offset: 'from', limit: 'to', start: 'from', end: 'to' })
     const ranged = options.from !== undefined || options.to !== undefined
-    run.looked?.set(file, 'file')
     const range = ranged ? { offset: Math.max(1, options.from ?? 1), limit: (options.to ?? Infinity) - Math.max(1, options.from ?? 1) + 1 } : {}
     await check(run, 'Read', { file_path: file, ...range }, shown(file))
+    run.looked?.set(file, 'file')
     const data = await fs.readFile(file).catch(async error => {
       throw await explain(error, 'read', file)
     })
@@ -343,15 +343,15 @@ export function createFiles(env) {
   function exists(input) {
     const run = env.run()
     const file = absolute(input, 'exists')
-    run.looked?.set(file, 'file')
     const call = { label: `exists('${shown(file)}')` }
     run.loose.add(call)
-    const found = check(run, 'Read', { file_path: file }, shown(file)).then(() =>
-      fs.access(file).then(
+    const found = check(run, 'Read', { file_path: file }, shown(file)).then(() => {
+      run.looked?.set(file, 'file')
+      return fs.access(file).then(
         () => true,
         () => false,
-      ),
-    )
+      )
+    })
     found.catch(() => {}) // a refusal nobody awaits is covered by the note, not reported as a stray error
     const awaited = () => run.loose.delete(call)
     return {

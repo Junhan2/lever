@@ -255,7 +255,6 @@ export function createSearch(env) {
     const globs = [options.glob ?? []].flat()
     for (const target of targets) {
       const input = { pattern, path: absolute(target), output_mode: mode }
-      if (run.looked) run.looked.set(input.path, statSync(input.path, { throwIfNoEntry: false })?.isDirectory() ? 'folder' : 'file')
       if (globs.length) input.glob = globs.join(',')
       if (options.type) input.type = options.type
       if (ignoreCase) input['-i'] = true
@@ -263,6 +262,7 @@ export function createSearch(env) {
       if (after) input['-A'] = after
       if (options.multiline) input.multiline = true
       await check(run, 'Grep', input, `${pattern} in ${target}`)
+      if (run.looked) run.looked.set(input.path, statSync(input.path, { throwIfNoEntry: false })?.isDirectory() ? 'folder' : 'file')
     }
     noteMissing(run, 'grep', targets)
     const started = Date.now()
