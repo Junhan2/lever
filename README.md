@@ -291,6 +291,7 @@ The project folder is `CLAUDE_PROJECT_DIR` when the client sets it. Otherwise it
 ```sh
 npm test                       # unit tests and stdio tests
 npm run edge                   # 67 edge cases against the real server, without a model
+node bench/shell-fuzz.mjs      # hostile values in random shell syntax; none may run as a command
 npm run bench                  # the measurement without a model
 npm run stress -- --model haiku --repeats 3    # eleven multi-step tasks in real Claude Code; it uses your Claude Code account
 node bench/stress/terminal.mjs --model haiku    # the same tasks in terminal sessions, with Claude Code's Code Mode; needs tmux
