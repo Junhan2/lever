@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
@@ -35,12 +35,26 @@ async function inRun(dir, work) {
 describe('waits', { concurrency: true }, () => {
   test('a sleep ends when the job that writes the file it looks at next has ended', { skip }, async () => {
     const dir = project()
-    start(dir, 'echo a; sleep 1; echo last) > job.log 2>&1; (true')
+    start(dir, 'echo a; sleep 3; echo last) > job.log 2>&1; (true')
     await pause(400)
     const once = await shell(dir, 'sleep 15; tail -1 job.log; ps -p 1 > /dev/null')
     assert.equal(once.stdout, 'last\n')
     assert.match(once.stderr, /what wrote job\.log has ended/)
     assert.ok(once.ms < 9000, String(once.ms))
+  })
+
+  test('a sleep under claude -p does not wait for the MCP servers of that same claude', { skip }, async () => {
+    const dir = project()
+    const claude = path.join(dir, 'claude')
+    copyFileSync(process.execPath, claude, constants.COPYFILE_FICLONE)
+    writeFileSync(path.join(dir, 'agent.cjs'), `const { spawn } = require('node:child_process')
+      const server = spawn(process.argv[3], ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', detached: true })
+      spawn('bash', ['-c', '(echo a; sleep 3; echo last) > job.log 2>&1 &'], { stdio: 'ignore', detached: true })
+      setTimeout(() => spawn('bash', ['-c', 'sleep 15; tail -1 job.log; ps -p 1 > /dev/null'], { stdio: 'inherit', detached: true }).on('close', () => { server.kill(); process.exit() }), 400)`)
+    const { stdout, stderr, ms } = await shell(dir, `./claude agent.cjs -p '${process.execPath}'; true`)
+    assert.equal(stdout, 'last\n')
+    assert.match(stderr, /what wrote job\.log has ended/)
+    assert.ok(ms < 9000, String(ms))
   })
 
   test('a loop ends with its job: a counted one runs out, an endless one is stopped and says why', { skip }, async () => {
