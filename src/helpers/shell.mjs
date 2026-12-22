@@ -53,6 +53,7 @@ function fillTemplate(parts, insert) {
   let out = ''
 
   const endLine = () => {
+    if (!heredoc.literal && isEscaped(line, line.length)) unsure = true // the shell joins this line and the next
     if (isEnd(heredoc, line)) {
       if (valued) throw endError(heredoc)
       heredoc = next.shift() ?? null
@@ -99,8 +100,17 @@ function fillTemplate(parts, insert) {
     else if (c === '#' && (before === '' || (/[\s;(`]/.test(before.at(-1)) && !isEscaped(before, before.length - 1)))) comment = true
     else if (c === '\n' && next.length) heredoc = next.shift()
   }
+  /** Two lines become one, so the checks see one line. An operator split over them is not read, so it is uncertain. */
+  const join = () => {
+    if (/[$<>]$/.test(out.slice(-1))) unsure = true
+  }
   /** Adds text the shell reads as it is, whatever stands in it: an escaped character, or a value. */
   const addPlain = text => {
+    if (text === '\n') {
+      // the backslash before it is there already: the shell would join the lines
+      out = out.slice(0, -1)
+      return join()
+    }
     out += text
     if (heredoc) line += text
   }
@@ -121,7 +131,7 @@ function fillTemplate(parts, insert) {
             escaped = false
             addPlain('\\')
             add('\n')
-          } else if (/[$<>]$/.test(out.slice(-1))) unsure = true // an operator split over two lines is not read below
+          } else join()
           continue
         }
         const reads = !heredoc && !comment && quoted !== "'" // whether the shell reads backslashes here

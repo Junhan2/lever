@@ -276,6 +276,19 @@ EOF`, /end the here-document/)
 ${'a b'}
 EOF`, () => $`echo "$\
 {X:-${'a b'}}"`]) assert.throws(make, /not certain/)
+  for (const make of [() => $`echo "$\\
+(printf %s ${'a b'})"`, () => $`echo "$\\\n(printf %s ${'a b'})"`, () => $`cat <\\
+<EOF
+${'a b'}
+EOF`, () => $`echo ${$.raw('"$\\\n(printf %s')} ${'a b'})"`, () => $`cat <<EOF
+a\\
+EOF
+${'a b'}
+EOF`]) assert.throws(make, /not certain/)
+  assert.equal(await $`printf '%s,' \\
+  ${'a b'} \\\n "c \\
+d" \\
+# ${'x\necho RAN'}`.text(), 'a b,c d,')
   assert.equal(await $`echo a \\\
 # ${'x\necho RAN'}`.text(), 'a \\')
   assert.equal(await $`printf %s 'a \
