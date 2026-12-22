@@ -125,7 +125,7 @@ test('the reply waits for changes the code did not await, and undo covers them',
   const dir = project({ 'a.txt': '1', 'b.txt': '1' })
   const session = createSession(configFor(dir))
   const loop = await session.run('1', "['a.txt', 'b.txt'].forEach(async f => { await write(f, (await read(f)) + '2') })")
-  assert.match(loop.text, /changed: a\.txt, b\.txt/)
+  assert.match(loop.text, /changed: (a\.txt, b\.txt|b\.txt, a\.txt)/)
   assert.match(loop.text, /forEach does not wait/)
   const failed = await session.run('2', "await Promise.all([edit('a.txt', 'nope', 'x'), edit('b.txt', '12', '3')])")
   assert.equal(failed.isError, true)

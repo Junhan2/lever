@@ -49,7 +49,7 @@ export function createSession(config, events = {}) {
       logsDropped: 0,
       steps: [],
       notes: [],
-      busy: new Set(), // helper calls still working: { label, shell, done }
+      busy: new Set(), // helper calls still working: { label(), shell, done }
       loose: new Set(), // helper calls whose result nobody has awaited yet (see exists)
       journal: new Map(),
       bytesIn: 0,
@@ -94,7 +94,7 @@ export function createSession(config, events = {}) {
   const tracked = (name, fn) => (...args) => {
     const run = als.getStore() ?? outside
     const promise = fn(...args)
-    const work = { label: `${name} ${short(args[0]?.file ?? args[0]?.path ?? args[0] ?? '', 40)}`.trim(), shell: false, done: promise }
+    const work = { label: () => `${name} ${short(args[0]?.file ?? args[0]?.path ?? args[0] ?? '', 40)}`.trim(), shell: false, done: promise }
     run.busy.add(work)
     const end = () => run.busy.delete(work)
     promise.then(end, end)
@@ -113,7 +113,7 @@ export function createSession(config, events = {}) {
       const work = [...run.busy]
       const files = work.filter(each => !each.shell)
       if (files.length === 0 && Date.now() >= shellLimit) break
-      for (const each of work) waited.add(each.label)
+      for (const each of work) waited.add(each.label())
       let timer
       const limit = files.length ? [] : [new Promise(resolve => (timer = setTimeout(resolve, shellLimit - Date.now())))]
       await Promise.race([Promise.allSettled((files.length ? files : work).map(each => each.done)), ...limit, new Promise(resolve => run.signal.addEventListener('abort', resolve, { once: true }))])
@@ -122,7 +122,7 @@ export function createSession(config, events = {}) {
       await turn()
     }
     const list = labels => `${labels.slice(0, 3).join('; ')}${labels.length > 3 ? ` (+${labels.length - 3} more)` : ''}`
-    const going = [...run.busy].map(each => each.label)
+    const going = [...run.busy].map(each => each.label())
     for (const label of going) waited.delete(label)
     if (waited.size && !failed) run.note([`the code ended before this work did, so the reply waited for it: ${list([...waited])}. forEach does not wait for async functions; use for…of with await, or await Promise.all(list.map(…))`])
     if (going.length && !run.signal.aborted) run.note([`still running after the reply: ${list(going)}. Its result is lost; await it, or run with {"background": true}`])

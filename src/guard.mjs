@@ -203,7 +203,7 @@ export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
   }
 
   /** Before a step: { deny } refuses it; `notes` go to the model; `input` replaces the step's input when a hook says so.
-   * `cwd` is the folder a command runs in. Guards see a command for another folder as `cd folder && command`, the way
+   * `cwd` is the folder a command runs in. Guards and rules see a command for another folder as `cd folder && command`, the way
    * the Bash tool would get it, so a guard that reads only the command text still sees the folder. */
   async function before(tool, input, cwd = projectDir) {
     modules ??= loadGuardModules(guards, broken)
@@ -212,7 +212,8 @@ export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
     // a guard the user listed and that is not there must not mean "no guard"
     if (broken.length) return { deny: `${broken.join('; ')}. Steps are refused until the guard loads or is taken off the list (${configPath()}, LEVER_GUARDS); then restart lever`, notes }
     const checks = loaded.map(guard => [guard, input])
-    if (tool === 'Bash' && cwd !== projectDir) checks.push(...loaded.map(guard => [guard, { ...input, command: `cd ${quote(cwd)} && ${input.command}` }]))
+    const inFolder = tool === 'Bash' && cwd !== projectDir ? { ...input, command: `cd ${quote(cwd)} && ${input.command}` } : input
+    if (inFolder !== input) checks.push(...loaded.map(guard => [guard, inFolder]))
     for (const [guard, seen] of checks) {
       let verdict
       try {
@@ -226,7 +227,7 @@ export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
       if (verdict.note) notes.push(String(verdict.note))
     }
     const settings = current()
-    const refusal = settings.rules.check(tool, input)
+    const refusal = settings.rules.check(tool, inFolder)
     if (refusal) return { deny: refusal.deny, notes }
     let replaced = input
     for (const result of (await runHooks(settings.hooks, 'PreToolUse', tool, { tool_input: input }, cwd)).map(readPreHook)) {

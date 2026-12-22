@@ -7,6 +7,8 @@ import { test } from 'node:test'
 // Keep the real user settings (and their rules and hooks) out of these tests.
 process.env.CLAUDE_CONFIG_DIR = (await import('node:fs')).mkdtempSync((await import('node:path')).join((await import('node:os')).tmpdir(), 'lever-home-'))
 import { createGuard, matcherMatches, readPreHook } from '../src/guard.mjs'
+import { checkStep } from '../src/helpers/shell.mjs'
+import { fakeRun } from './support.mjs'
 
 test('matchers follow the hooks reference', () => {
   assert.equal(matcherMatches('*', 'Bash'), true)
@@ -58,4 +60,14 @@ test('hooks are off unless asked for, and guard modules run first', async () => 
   const withModule = createGuard({ projectDir: dir, hooks: 'off', guards: [guardFile] })
   assert.equal((await withModule.before('Read', { file_path: '/x/secret.txt' })).deny, 'kept away')
   assert.deepEqual((await withModule.before('Bash', { command: 'ls' })).notes, ['checked Bash'])
+})
+
+test('rules see the folder of a command, and a hook that wants another input stops a file step', async () => {
+  const answer = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'allow', updatedInput: { file_path: '/elsewhere' } } })
+  const dir = project({ permissions: { deny: ['Bash(cd *private*)'] }, hooks: { PreToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', command: `echo '${answer}'` }] }] } })
+  const guard = createGuard({ projectDir: dir, hooks: 'on' })
+  assert.match((await guard.before('Bash', { command: 'cat a' }, path.join(dir, 'private'))).deny, /permission rule/)
+  assert.equal((await guard.before('Bash', { command: 'cat a' }, path.join(dir, 'open'))).deny, undefined)
+  const run = fakeRun()
+  await assert.rejects(checkStep({ guard }, run, 'Read', { file_path: '/a' }, 'a'), /another input/)
 })

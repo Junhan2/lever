@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { bytes, short } from '../format.mjs'
 
 const OUTPUT_CAP = 16 * 1024 * 1024
@@ -69,11 +70,14 @@ class StepRefused extends Error {
 export async function checkStep(env, run, tool, input, label, { kind = tool.toLowerCase(), name = `${tool} ${label}` } = {}) {
   const verdict = await env.guard.before(tool, input)
   run.note(verdict.notes)
+  // The file and search helpers cannot run with another input than the code gave, so a hook that asks for one stops them.
+  if (!verdict.deny && kind !== 'mcp' && verdict.input !== input && !isDeepStrictEqual(verdict.input, input)) {
+    verdict.deny = 'a hook wants to run it with another input, which lever supports only for commands and MCP calls; make it as a normal tool call instead'
+  }
   if (verdict.deny) {
     run.step({ kind, label, ok: false, detail: 'refused' })
     throw new StepRefused(name, verdict.deny)
   }
-  if (verdict.input !== input && kind !== 'mcp') run.note([`a hook changed the input of ${name}; lever applies that only to commands and MCP calls, so the step ran as written`])
   return verdict
 }
 
@@ -276,7 +280,7 @@ export function createShell(env) {
     start() {
       if (!this.started) {
         this.started = execute(this.command, this.options, this.run)
-        const work = { label: `$ ${short(this.command, 40)}`, shell: true, done: this.started }
+        const work = { label: () => `$ ${short(this.command, 40)}`, shell: true, done: this.started }
         this.run.busy.add(work)
         const end = () => this.run.busy.delete(work)
         this.started.then(end, end)
