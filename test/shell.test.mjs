@@ -261,3 +261,17 @@ test('quotes inside $.raw count for the values after it', { skip: process.platfo
   const x = '$(echo RAN) y'
   assert.equal(await $`echo ${$.raw('"a')} ${x}" ${$.raw("'b c' \\' | cat")}`.text(), `a ${x} b c '`)
 })
+
+test('joined lines do not hide a comment or the end of a here-document', { skip: process.platform === 'win32' }, async () => {
+  const $ = createShell(makeEnv(project()))
+  assert.equal(await $`echo a \
+# note ${'x\necho RAN'}`.text(), 'a')
+  assert.throws(() => $`cat <<EOF
+${'E'}\
+${'OF\necho RAN'}
+EOF`, /end the here-document/)
+  assert.equal(await $`echo a \\\
+# ${'x\necho RAN'}`.text(), 'a \\')
+  assert.equal(await $`printf %s 'a \
+b'`.text(), 'a \\\nb')
+})
