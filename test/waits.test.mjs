@@ -39,7 +39,7 @@ describe('waits', { concurrency: true }, () => {
     await pause(400)
     const once = await shell(dir, 'sleep 15; tail -1 job.log; ps -p 1 > /dev/null')
     assert.equal(once.stdout, 'last\n')
-    assert.match(once.stderr, /nothing writes job\.log any more/)
+    assert.match(once.stderr, /what wrote job\.log has ended/)
     assert.ok(once.ms < 9000, String(once.ms))
   })
 

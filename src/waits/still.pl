@@ -95,7 +95,7 @@ sub told {
   return if -e $mark;
   touch($mark, '');
   forget();
-  printf STDERR "sleep: back after %.1f of %s s: nothing writes %s any more, so it will not change\n", $took, "@ARGV", names($files) if $seconds - $took >= 1;
+  printf STDERR "sleep: back after %.1f of %s s: what wrote %s has ended\n", $took, "@ARGV", names($files) if $seconds - $took >= 1;
 }
 
 sub still {
