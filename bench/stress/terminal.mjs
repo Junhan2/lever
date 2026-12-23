@@ -205,7 +205,7 @@ async function runOne({ task, way, repeat, model, leverBin, leverEnv, dir, keep 
   while (true) {
     await sleep(500)
     screen = pane() ?? screen
-    if (ASKS.test(screen) && screen.includes('Enter to confirm') && presses < 12) {
+    if (ASKS.test(screen) && /enter to confirm/i.test(screen) && presses < 12) {
       const chosen = screen.split('\n').find(line => line.includes('❯')) ?? ''
       await press(ASKS.test(chosen) ? 'Enter' : 'Down', screen)
       presses += 1

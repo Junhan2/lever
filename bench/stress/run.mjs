@@ -159,7 +159,9 @@ export function report(rows) {
     const tasks = TASKS.filter(task => mine.some(row => row.task === task.key))
     const cell = (task, way) => {
       const runs = mine.filter(row => row.task === task && row.way === way)
-      const pick = key => median(runs.map(run => run[key]))
+      // a transcript can lack its cost: such a run is left out, and a task without any cost shows NaN instead of 0
+      const known = key => runs.map(run => run[key]).filter(value => value !== null)
+      const pick = key => (known(key).length ? median(known(key)) : NaN)
       return { runs: runs.length, correct: runs.filter(run => run.correct).length, usedLever: runs.filter(run => run.usedLever).length, rounds: pick('rounds'), calls: pick('calls'), input: pick('input'), output: pick('output'), cost: pick('cost'), seconds: pick('seconds') }
     }
     const repeats = Math.max(...mine.map(row => row.repeat))
