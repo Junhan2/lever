@@ -108,7 +108,7 @@ What the numbers show:
 - **Running both gains nothing.** With Code Mode on and lever connected, the model used lever in none of 33 sessions.
 - This is Haiku only, and Code Mode is experimental: it can change in any release.
 
-So in a terminal session, where both can run, they do about the same work for each model call. Code Mode also runs in `claude -p` now, which is not measured here. Where it cannot start (background sessions, apps that start Claude Code under a label of their own, other clients such as Codex), lever can do that work. [bench/results/2026-11-24-code-mode.md](bench/results/2026-11-24-code-mode.md) has the method, the tables by task and what the code of each side showed.
+So in a terminal session, where both can run, they do about the same work for each model call. Code Mode also runs in `claude -p` now, which is not measured here. Where it cannot start (background sessions, apps that start Claude Code under a label of their own, other clients such as Codex), lever can do that work. Measured again on 2026-12-23 with Claude Code 2.1.354 and lever 0.3.3 (five runs for each row), lever with no built-in tools cost 54% less than Code Mode and took 17% less time, and a normal install cost and took about the same: [bench/results/2026-12-23-code-mode.md](bench/results/2026-12-23-code-mode.md). [bench/results/2026-11-24-code-mode.md](bench/results/2026-11-24-code-mode.md) has the method, the tables by task and what the code of each side showed.
 
 ### In Grok Build
 

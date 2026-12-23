@@ -108,7 +108,7 @@ Claude Code 에는 실험 기능인 자체 Code Mode 가 있습니다. 당시 �
 - **둘을 같이 켜도 얻는 것이 없습니다.** Code Mode 를 켜고 lever 를 연결한 세션 33개에서 모델은 lever 를 한 번도 쓰지 않았습니다.
 - Haiku 만 잰 결과입니다. Code Mode 는 실험 기능이라 판마다 바뀔 수 있습니다.
 
-정리하면, 둘 다 켤 수 있는 터미널 세션에서는 모델 호출 한 번이 하는 일이 비슷합니다. 지금은 Code Mode 가 `claude -p` 에서도 켜지지만, 여기서는 재지 않았습니다. Code Mode 가 켜지지 않는 곳(백그라운드 세션, 자체 이름표로 Claude Code 를 띄우는 앱, Codex 같은 다른 클라이언트)에서는 lever 가 그 일을 할 수 있습니다. 방법, 과제별 표, 양쪽 코드에서 드러난 것은 [bench/results/2026-11-24-code-mode.md](bench/results/2026-11-24-code-mode.md) 에 있습니다(영문).
+정리하면, 둘 다 켤 수 있는 터미널 세션에서는 모델 호출 한 번이 하는 일이 비슷합니다. 지금은 Code Mode 가 `claude -p` 에서도 켜지지만, 여기서는 재지 않았습니다. Code Mode 가 켜지지 않는 곳(백그라운드 세션, 자체 이름표로 Claude Code 를 띄우는 앱, Codex 같은 다른 클라이언트)에서는 lever 가 그 일을 할 수 있습니다. 2026-12-23 에 Claude Code 2.1.354 와 lever 0.3.3 으로 다시 쟀습니다(줄마다 5회). 기본 도구를 모두 뺀 lever 는 Code Mode 보다 비용이 54%, 시간이 17% 적었고, 보통 설치는 비용과 시간이 비슷했습니다: [bench/results/2026-12-23-code-mode.md](bench/results/2026-12-23-code-mode.md)(영문). 방법, 과제별 표, 양쪽 코드에서 드러난 것은 [bench/results/2026-11-24-code-mode.md](bench/results/2026-11-24-code-mode.md) 에 있습니다(영문).
 
 ### Grok Build 에서
 
