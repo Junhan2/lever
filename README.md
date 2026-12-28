@@ -76,14 +76,14 @@ By task with Haiku, as built-in tools → built-in tools + lever → lever only:
 What the numbers show:
 
 - The gain depends on the shape of the task. Where each step depends on the one before (a chain of files, an analysis over many files, a log), one run takes the place of many model calls: 16 → 2 for the chain. Where the work is "read, edit, test", the built-in tools already send several calls in one round trip. There lever takes the same number of model calls, and it saves tool calls, output tokens and some time.
-- The gain depends on the model. Opus plans the built-in calls well and writes shell loops by itself, so a normal install saves it 15% of the model calls and 18% of the time, where Haiku saves 34% and 35%.
+- The gain depends on the model. Opus plans the built-in calls well and writes shell loops by itself, so a normal install saves it 15% of the model calls and 18% of the time, where Haiku saves 34% and 35%. Measured again on 2026-12-28 (Claude Code 2.1.356, lever 0.4.0), a normal install saved Haiku 5.5 33% of the model calls and 39% of the time, and Sonnet 5.6 14% and 17%. With Opus 5.6 the model calls and the time stayed the same and only the cost was 10% lower, because Opus 5.6 sends several shell commands at once by itself.
 - One task carries much of the Haiku total. Without the chain task, a normal install saves 12% of the model calls and 12% of the input tokens with Haiku.
 - lever is not better everywhere. For the 660-line module, both models needed one more model call with lever than without. A reply holds 8,000 characters, so a whole large file does not come back at once.
 - "lever only" also removes the six built-in tool definitions, which is about 3,300 tokens less on each model call. To run Claude Code this way, start it with `claude --disallowedTools Bash Read Edit Write Glob Grep`. `claude --tools ""` removes every built-in tool and leaves lever alone; the next measurement shows what that changes.
 - In a normal install the model picks the tool. Haiku picked lever in 29 of 33 runs and Opus in 33 of 33. The wording of lever's instructions decides this: before they named loops and steps that follow from each other, Haiku read the fifteen chain files one by one in 5 of 9 runs.
 - Three runs for each row is a small sample, and a row often moves by one model call from run to run. Drawn again at random from the same runs, the saving of a normal install with Haiku lies between 29% and 38% of the model calls. Run the script with your own model and project before you rely on these numbers.
 
-[bench/results/2026-11-24.md](bench/results/2026-11-24.md) has the full tables, the results before this round of fixes, what the model's own code showed, and the test of three reply limits.
+[bench/results/2026-11-24.md](bench/results/2026-11-24.md) has the full tables, the results before this round of fixes, what the model's own code showed, and the test of three reply limits. [bench/results/2026-12-28-models.md](bench/results/2026-12-28-models.md) has the three models of December.
 
 ### Against Claude Code's own Code Mode
 
