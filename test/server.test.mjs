@@ -84,6 +84,7 @@ test('2026-07-28 clients: discover, _meta versions, cancellation, background for
   const discover = await client.request('server/discover', { _meta: meta })
   assert.ok(discover.result.supportedVersions.includes('2026-07-28'))
   assert.equal(typeof discover.result.ttlMs, 'number')
+  assert.equal(discover.result.resultType, 'complete')
   const wrong = await client.request('tools/list', { _meta: { 'io.modelcontextprotocol/protocolVersion': '1999-01-01' } })
   assert.equal(wrong.error.code, -32022)
   assert.ok(wrong.error.data.supported.includes('2025-11-25'))
@@ -92,7 +93,7 @@ test('2026-07-28 clients: discover, _meta versions, cancellation, background for
   assert.match(early.result.content[0].text, /goes on in the background as job (\d+)/)
   const job = /job (\d+)/.exec(early.result.content[0].text)[1]
   const waited = await client.request('tools/call', { name: 'run', arguments: { code: `await jobs.wait(${job})` }, _meta: meta })
-  assert.equal(waited.result.content[0].text.split('\n---\n')[0], 'finished later')
+  assert.deepEqual([waited.result.content[0].text.split('\n---\n')[0], waited.result.resultType], ['finished later', 'complete'])
 
   const started = client.request('tools/call', { name: 'run', arguments: { code: 'await $`sleep 5`' }, _meta: meta }, 77)
   setTimeout(() => client.notify('notifications/cancelled', { requestId: 77, reason: 'user' }), 100)
