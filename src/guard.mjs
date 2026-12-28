@@ -11,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { configPath, readJson } from './config.mjs'
-import { pickShell, quote } from './helpers/shell.mjs'
+import { isFolder, pickShell, quote } from './helpers/shell.mjs'
 import { createRules } from './rules.mjs'
 
 const SESSION_ID = `lever-${process.pid}`
@@ -53,13 +53,15 @@ export function matcherMatches(matcher, toolName) {
   }
 }
 
-/** The settings files that exist, each with the folder its "/path" rules start from. */
-export function readSettings(projectDir) {
+/** The project's settings files that exist, each with the folders its "/path" rules and its relative rules start from. For
+ * a run in a git worktree (`dir`) they start there too, as they do for Claude Code's own tools. */
+export function readSettings(projectDir, dir = projectDir) {
+  const folders = [...new Set([projectDir, dir])]
   const out = []
   for (const [index, file] of settingsFiles(projectDir).entries()) {
     const data = readJson(file)
     // the user's settings start "/path" rules at their own folder, the others at the project
-    if (data !== null) out.push({ file, data, root: index === 0 ? claudeDir() : projectDir, cwd: projectDir })
+    if (data !== null) out.push({ file, data, root: index === 0 ? claudeDir() : folders, cwd: folders })
   }
   return out
 }
@@ -81,12 +83,13 @@ export function loadHooks(projectDir, sources = readSettings(projectDir)) {
   return disabled ? { PreToolUse: [], PostToolUse: [] } : hooks
 }
 
-function runHook(hook, payload, projectDir) {
+/** Like Claude Code, a hook runs in the folder of the agent, and CLAUDE_PROJECT_DIR stays the project's. */
+function runHook(hook, payload, projectDir, dir) {
   return new Promise(resolve => {
     const shell = pickShell('/bin/sh')
     let child
     try {
-      child = spawn(shell.file, shell.args(hook.command), { cwd: projectDir, env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir }, stdio: 'pipe' })
+      child = spawn(shell.file, shell.args(hook.command), { cwd: isFolder(dir) ? dir : projectDir, env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir }, stdio: 'pipe' })
     } catch (error) {
       resolve({ code: null, stdout: '', stderr: String(error) })
       return
@@ -165,19 +168,20 @@ export async function loadGuardModules(list, notes) {
   return guards
 }
 
-export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
+/** `here` gives the folder that the current run works in, when that can be another one than the project's. */
+export function createGuard({ projectDir, here = () => projectDir, hooks = 'off', guards = [] }) {
   let modules = null
   const broken = [] // why guards could not load
-  let cached = null
-  let checkedAt = 0
+  const cached = new Map() // folder → what the settings say for a run there
   let toolUseCount = 0
 
   const empty = { hooks: { PreToolUse: [], PostToolUse: [] }, rules: createRules([]) }
   const current = () => {
     if (hooks !== 'on') return empty
+    const dir = here()
     const now = Date.now()
-    if (cached && now - checkedAt < 2000) return cached
-    checkedAt = now
+    const last = cached.get(dir)
+    if (last && now - last.checkedAt < 2000) return last
     const stamp = settingsFiles(projectDir)
       .map(file => {
         try {
@@ -187,32 +191,32 @@ export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
         }
       })
       .join(',')
-    if (!cached || cached.stamp !== stamp) {
-      const sources = readSettings(projectDir)
-      cached = { stamp, hooks: loadHooks(projectDir, sources), rules: createRules(sources) }
-    }
-    return cached
+    if (last?.stamp === stamp) return Object.assign(last, { checkedAt: now })
+    const sources = readSettings(projectDir, dir)
+    const fresh = { stamp, checkedAt: now, hooks: loadHooks(projectDir, sources), rules: createRules(sources) }
+    cached.set(dir, fresh)
+    return fresh
   }
 
   /** Runs the hooks of one event that match the tool, with the documented JSON input; [] when none match. */
-  async function runHooks(hooks, event, tool, fields, cwd = projectDir) {
+  async function runHooks(hooks, event, tool, fields, cwd = here()) {
     const matching = hooks[event].filter(hook => matcherMatches(hook.matcher, tool))
     if (matching.length === 0) return []
     const payload = { session_id: SESSION_ID, cwd, hook_event_name: event, tool_name: tool, ...fields, tool_use_id: `lever_${++toolUseCount}` }
-    return Promise.all(matching.map(hook => runHook(hook, payload, projectDir)))
+    return Promise.all(matching.map(hook => runHook(hook, payload, projectDir, here())))
   }
 
   /** Before a step: { deny } refuses it; `notes` go to the model; `input` replaces the step's input when a hook says so.
    * `cwd` is the folder a command runs in. Guards and rules see a command for another folder as `cd folder && command`, the way
    * the Bash tool would get it, so a guard that reads only the command text still sees the folder. */
-  async function before(tool, input, cwd = projectDir) {
+  async function before(tool, input, cwd = here()) {
     modules ??= loadGuardModules(guards, broken)
     const notes = []
     const loaded = await modules
     // a guard the user listed and that is not there must not mean "no guard"
     if (broken.length) return { deny: `${broken.join('; ')}. Steps are refused until the guard loads or is taken off the list (${configPath()}, LEVER_GUARDS); then restart lever`, notes }
     const checks = loaded.map(guard => [guard, input])
-    const inFolder = tool === 'Bash' && cwd !== projectDir ? { ...input, command: `cd ${quote(cwd)} && ${input.command}` } : input
+    const inFolder = tool === 'Bash' && cwd !== here() ? { ...input, command: `cd ${quote(cwd)} && ${input.command}` } : input
     if (inFolder !== input) checks.push(...loaded.map(guard => [guard, inFolder]))
     for (const [guard, seen] of checks) {
       let verdict
@@ -239,7 +243,7 @@ export function createGuard({ projectDir, hooks = 'off', guards = [] }) {
   }
 
   /** After a step that ran: notes from PostToolUse hooks. */
-  async function after(tool, input, response, cwd = projectDir) {
+  async function after(tool, input, response, cwd = here()) {
     return (await runHooks(current().hooks, 'PostToolUse', tool, { tool_input: input, tool_response: response }, cwd)).flatMap(readPostHook)
   }
 

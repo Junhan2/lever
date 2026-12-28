@@ -22,7 +22,7 @@ process.on('unhandledRejection', reason => session.stray(reason))
 
 parentPort.on('message', message => {
   if (message.type === 'run') {
-    session.run(message.id, message.code, { timeoutMs: message.timeoutMs, softLimitMs: message.softLimitMs }).then(reply => parentPort.postMessage({ type: 'done', id: message.id, reply }))
+    session.run(message.id, message.code, { timeoutMs: message.timeoutMs, softLimitMs: message.softLimitMs, dir: message.dir }).then(reply => parentPort.postMessage({ type: 'done', id: message.id, reply }))
   } else if (message.type === 'stop') session.stop(message.id, message.reason)
   else if (message.type === 'detach') session.detach(message.id)
   else if (message.type === 'close') session.close().finally(() => process.exit(0))

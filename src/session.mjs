@@ -42,10 +42,11 @@ export function createSession(config, events = {}) {
   const strays = [] // errors code left behind: thrown by a timer or an event, or a promise nobody awaited
   const imported = new Map() // project files code has imported, with their change time at the first import
 
-  function newRun(id) {
+  function newRun(id, dir = config.projectDir) {
     const controller = new AbortController()
     return {
       id,
+      dir, // the folder it works in: the project's, or a git worktree of it
       startedAt: Date.now(),
       logs: [],
       logSize: 0,
@@ -74,13 +75,16 @@ export function createSession(config, events = {}) {
   }
 
   const outside = newRun('0') // for helpers called after their run has been forgotten
+  const here = () => (als.getStore() ?? outside).dir
   const alive = run => {
     if (run.signal.aborted) throw new RunStopped(`run ${run.id} was stopped (${run.signal.reason ?? 'stopped'})`)
     return run
   }
   const env = {
-    projectDir: config.projectDir,
-    guard: createGuard({ projectDir: config.projectDir, hooks: config.hooks, guards: config.guards }),
+    get projectDir() {
+      return here()
+    },
+    guard: createGuard({ projectDir: config.projectDir, here, hooks: config.hooks, guards: config.guards }),
     shell: config.shell,
     spillDir: config.spillDir,
     history,
@@ -188,7 +192,7 @@ export function createSession(config, events = {}) {
     version: process.version,
     versions: process.versions,
     pid: process.pid,
-    cwd: () => config.projectDir,
+    cwd: here,
     hrtime: process.hrtime,
     memoryUsage: () => process.memoryUsage(),
     nextTick: (fn, ...args) => process.nextTick(fn, ...args),
@@ -238,6 +242,7 @@ export function createSession(config, events = {}) {
     },
   }
 
+  const requireHere = () => createRequire(path.join(here(), 'package.json'))
   const helpers = {
     $,
     read: tracked('read', files.read),
@@ -256,9 +261,12 @@ export function createSession(config, events = {}) {
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
     console,
     process: processView,
-    require: createRequire(path.join(config.projectDir, 'package.json')),
+    require: new Proxy(createRequire(import.meta.url), {
+      apply: (_, self, args) => Reflect.apply(requireHere(), self, args),
+      get: (_, key) => requireHere()[key],
+    }),
   }
-  const { evaluate } = createEvaluator(helpers, { dir: config.projectDir })
+  const { evaluate } = createEvaluator(helpers)
 
   function noteDeclared(code) {
     for (const match of code.matchAll(DECLARED)) {
@@ -271,7 +279,7 @@ export function createSession(config, events = {}) {
    * it gets the old code without any sign of it; this adds the sign. */
   function noteStaleImports(run, code) {
     for (const match of code.matchAll(FILE_IMPORTS)) {
-      const file = path.resolve(config.projectDir, match[2] ?? match[4])
+      const file = path.resolve(run.dir, match[2] ?? match[4])
       let changed
       try {
         changed = statSync(file).mtimeMs
@@ -280,7 +288,7 @@ export function createSession(config, events = {}) {
       }
       const first = imported.get(file)
       if (first === undefined) imported.set(file, changed)
-      else if (changed > first) run.note([`${path.relative(config.projectDir, file)} changed after this session first imported it, and import() keeps the copy it loaded first. To run the new code, start a process: $\`node …\``])
+      else if (changed > first) run.note([`${path.relative(run.dir, file)} changed after this session first imported it, and import() keeps the copy it loaded first. To run the new code, start a process: $\`node …\``])
     }
   }
 
@@ -299,7 +307,7 @@ export function createSession(config, events = {}) {
     return null
   }
 
-  const changedFiles = run => [...run.journal.keys()].map(file => path.relative(config.projectDir, file) || file)
+  const changedFiles = run => [...run.journal.keys()].map(file => path.relative(run.dir, file) || file)
 
   function remember(run) {
     if (run.journal.size === 0) return
@@ -414,7 +422,7 @@ export function createSession(config, events = {}) {
     stopped.catch(() => {})
     try {
       noteStaleImports(run, code)
-      const job = evaluate(code, { timeoutMs })
+      const job = evaluate(code, { timeoutMs, dir: run.dir })
       filename = job.filename
       if (job.repaired) run.note(['the code had backticks escaped outside a string ($\\`…\\`), which is not JavaScript; it ran with those backslashes removed'])
       value = await Promise.race([job.promise.then(result => settle(result)), stopped])
@@ -433,9 +441,10 @@ export function createSession(config, events = {}) {
     return reply
   }
 
-  /** Runs code and resolves to its reply { text, isError, file }. Never rejects. */
-  function run(id, code, { timeoutMs = config.timeoutMs, softLimitMs = null } = {}) {
-    const record = newRun(String(id))
+  /** Runs code and resolves to its reply { text, isError, file }. Never rejects. `dir`: the folder to work in, when it is not
+   * the project's. */
+  function run(id, code, { timeoutMs = config.timeoutMs, softLimitMs = null, dir } = {}) {
+    const record = newRun(String(id), dir)
     record.deadline = softLimitMs ? record.startedAt + softLimitMs : null
     const entry = { id: String(id), status: 'running', startedAt: record.startedAt, run: record, detached: false, reply: null }
     runs.set(entry.id, entry)

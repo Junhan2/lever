@@ -337,6 +337,8 @@ Environment variables come first, then `~/.config/lever/config.json` (or the fil
 
 The project folder is `CLAUDE_PROJECT_DIR` when the client sets it. Otherwise it is the folder that the client starts lever in.
 
+In Claude Code a run follows its agent into a git worktree of the project: the one that the session moved to (`EnterWorktree`), or the one that a subagent has for itself (`isolation: "worktree"`). Paths and commands start there, and the rules of the project's settings files count in both folders. When lever cannot tell which agent made a call, the reply says where the run worked. lever does not follow a session that moves to another repository with `/cd`.
+
 ## Commands
 
 | Command | What it does |

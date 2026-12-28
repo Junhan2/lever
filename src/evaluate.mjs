@@ -316,7 +316,7 @@ export function unescapeBackticks(code) {
 
 /** A fresh vm context holding the helpers and the Node globals code usually reaches for. With `dir`, the code's file
  * name sits in that folder, so `import('pkg')` finds the packages installed there. */
-export function createEvaluator(globals = {}, { dir } = {}) {
+export function createEvaluator(globals = {}, { dir: usual } = {}) {
   const host = globalThis
   const context = vm.createContext({
     ...pick(host, [
@@ -331,8 +331,8 @@ export function createEvaluator(globals = {}, { dir } = {}) {
   let count = 0
 
   /** Runs `code`; resolves to the value it returns, rejects with what it throws. `timeoutMs` bounds the part that runs
-   * before the first await (a synchronous endless loop); the caller bounds the rest. */
-  function evaluate(code, { timeoutMs } = {}) {
+   * before the first await (a synchronous endless loop); the caller bounds the rest. `dir` is for code of another folder. */
+  function evaluate(code, { timeoutMs, dir = usual } = {}) {
     const name = `run-${++count}.js`
     const filename = dir ? path.join(dir, name) : name
     const options = { filename, lineOffset: -1, ...(importModuleDynamically ? { importModuleDynamically } : {}) }

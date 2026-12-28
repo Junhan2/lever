@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, test } from 'node:test'
 import { render } from '../src/format.mjs'
 import { globRoot, globToRegExp } from '../src/glob.mjs'
@@ -102,6 +105,21 @@ test('a search says when it could not look where it was told to', async () => {
   assert.ok(env.current.notes.some(note => /ignored the option cwd \(for cwd use path\)/.test(note)))
   assert.deepEqual(await search.glob('**/.rc'), ['d/.rc'])
   assert.deepEqual((await search.grep(/\<b$/)).map(m => m.line), [1])
+})
+
+test('in a git worktree the ignore rules of the main checkout around it do not count', async () => {
+  const dir = project({ 'src/a.ts': 'needle\n', 'dist/b.ts': 'needle\n', '.gitignore': '.claude/**\n' })
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdio: 'ignore' })
+  git('init')
+  git('add', '-A')
+  git('commit', '-m', 'start')
+  git('worktree', 'add', '.claude/worktrees/one')
+  const tree = path.join(dir, '.claude', 'worktrees', 'one')
+  writeFileSync(path.join(tree, '.gitignore'), '/dist/\n') // its own rules do
+  for (const rg of [undefined, null]) {
+    const search = createSearch({ ...makeEnv(tree), rg })
+    assert.deepEqual([await search.glob('**/*.ts'), await search.grep('needle', { files: true })], [['src/a.ts'], ['src/a.ts']])
+  }
 })
 
 test('patterns about line ends work on CRLF files', async () => {

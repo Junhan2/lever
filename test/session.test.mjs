@@ -166,6 +166,19 @@ test('a failed call nobody awaited is reported, and an awaited one names its lin
   }
 })
 
+test('a run can work in another folder of the project: a git worktree', async () => {
+  const dir = project({ 'a.txt': 'main', 'b.cjs': "module.exports = 'main'", 'c.mjs': "export default 'main'" })
+  const tree = project({ 'a.txt': 'tree', 'b.cjs': "module.exports = 'tree'", 'c.mjs': "export default 'tree'" })
+  const session = createSession(configFor(dir))
+  const code = "state.read ??= () => read('a.txt'); [await state.read(), await $`cat a.txt`.text(), (await grep('.', 'a.txt'))[0].text, require('./b.cjs'), (await import('./c.mjs')).default, process.cwd()].join()"
+  assert.equal((await session.run('1', code)).text.split('\n---\n')[0], `main,main,main,main,main,${dir}`)
+  assert.equal((await session.run('2', code, { dir: tree })).text.split('\n---\n')[0], `tree,tree,tree,tree,tree,${tree}`)
+  assert.match((await session.run('3', "await write('new/d.txt', 'x')", { dir: tree })).text, /changed: new\/d\.txt · /)
+  assert.deepEqual([existsSync(path.join(tree, 'new/d.txt')), existsSync(path.join(dir, 'new/d.txt'))], [true, false])
+  await session.run('4', 'await undo()') // from the project's folder
+  assert.equal(existsSync(path.join(tree, 'new/d.txt')), false)
+})
+
 test('undo in the run that made the change takes back that change', async () => {
   const dir = project({ 'a.txt': 'old', 'b.txt': 'old' })
   const session = createSession(configFor(dir))
