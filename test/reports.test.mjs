@@ -89,6 +89,7 @@ test('lever report shows the problems, opens the form for one and drops another'
   for (let i = 0; i < 100 && !existsSync(env.OPENED); i++) spawnSync('sleep', ['0.05'])
   assert.equal(readFileSync(env.OPENED, 'utf8'), link)
   assert.equal(lever('2', 'drop').status, 0)
+  assert.deepEqual(listReports(kept).map(({ runs }) => runs.length), [2, 0])
   assert.match(lever().stdout, /^No problem with lever is waiting[^]*Done: 1 \(form opened on .+\), 2 \(dropped on .+\)/)
   assert.deepEqual([lever('9').status, lever('1', 'sned').status], [2, 2])
   env.LEVER_REPORTS = 'off'

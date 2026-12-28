@@ -208,8 +208,8 @@ function report() {
   }
   const today = new Date().toLocaleDateString()
   if (action === 'drop') {
-    saveReport(dir, { ...one, done: `dropped on ${today}` })
-    print(`Problem ${number} is dropped. Agents do not bring it up again.`)
+    saveReport(dir, { ...one, runs: [], done: `dropped on ${today}` })
+    print(`Problem ${number} is dropped, with the runs around it. Agents do not bring it up again.`)
     return 0
   }
   const opener = onPath(process.platform === 'darwin' ? 'open' : 'xdg-open')
