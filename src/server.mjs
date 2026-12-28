@@ -53,7 +53,8 @@ export function startServer(config, { input = process.stdin, output = process.st
   let client = {} // its name and version
 
   const send = message => output.write(`${JSON.stringify(message)}\n`)
-  const reply = (id, result) => send({ jsonrpc: '2.0', id, result: { ...result, _meta: { ...result._meta, [`${META}serverInfo`]: serverInfo } } })
+  // resultType: required since the 2026-07-28 version; Codex refuses a server that leaves it out
+  const reply = (id, result) => send({ jsonrpc: '2.0', id, result: { resultType: 'complete', ...result, _meta: { ...result._meta, [`${META}serverInfo`]: serverInfo } } })
   const fail = (id, code, message, data) => send({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } })
 
   async function callTool(id, params) {
