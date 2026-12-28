@@ -225,7 +225,7 @@ Claude Code(Haiku)에게 다른 사람이 시작한 빌드를 기다리게 했�
 | `await edit(path, old, new, {all})` | 글을 바꿉니다. `all` 이 없으면 찾는 글이 정확히 한 번 있어야 하고, 아니면 줄 번호나 힌트와 함께 오류를 냅니다. 모든 줄이 파일보다 더 또는 덜 들여쓰여 들어온 글도 찾아서 바꾸고, 그랬다고 답에 적습니다. 같은 파일을 한꺼번에 고쳐도 차례대로 실행되어 모두 반영됩니다. `edit(path, [[old, new], ...])`, `edit(path, text => newText)` 도 됩니다. |
 | `await exists(path)`, `await ls(dir)` | 경로가 있는지 보고, 폴더를 나열합니다. `await` 없는 `exists` 는 promise 라서 조건에서 항상 참이 됩니다. 그런 호출은 답에서 알려 줍니다. |
 | `await glob('src/**/*.ts')` | 파일 목록을 정렬해 돌려줍니다. 숨김 이름, `node_modules`, `.gitignore` 에 적힌 것은 건너뜁니다. ripgrep 이 있든 없든 같습니다. |
-| `await grep(/re/i 또는 'text', {path, glob, context, files, count, max})` | ripgrep 으로(없으면 Node 로) 찾습니다. `[{file, line, text}]` 를 돌려주고 `file:line:text` 줄로 찍습니다. `{files: true}` 는 경로를, `{count: true}` 는 개수를 돌려줍니다. JavaScript 만 아는 패턴(lookbehind, 역참조)은 같은 파일들을 Node 로 찾습니다. 정규식이 아닌 문자열은 글자 그대로 찾습니다. |
+| `await grep(/re/i 또는 'text', {path, glob, context, files, count, max})` | ripgrep 으로(없으면 Node 로) 찾습니다. `[{file, line, text}]` 를 돌려주고 `file:line:text` 줄로 찍습니다. `{files: true}` 는 경로를, `{count: true}` 는 개수를 돌려줍니다. 폴더가 들어간 `glob`(`app/**/*.ts`)은 `path` 에서 시작해도 되고 프로젝트 폴더에서 시작해도 됩니다. JavaScript 만 아는 패턴(lookbehind, 역참조)은 같은 파일들을 Node 로 찾습니다. 정규식이 아닌 문자열은 글자 그대로 찾습니다. |
 | `await until(() => 질문)`, `await until('job.log')` | 질문의 답이 나올 때까지, 또는 아무도 그 파일을 쓰지 않을 때까지 기다립니다. [기다리기](#기다리기)를 보세요. |
 | `undo()` | 가장 최근에 파일을 바꾼 실행이 쓴 파일들을 되돌립니다. |
 | `state` | 실행 사이에 유지되는 객체입니다. 변수는 유지되지 않습니다. 실행마다 범위가 따로입니다. |
