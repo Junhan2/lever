@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 export const NAME = 'lever'
-export const VERSION = '0.4.0'
+export const VERSION = '0.4.1'
 export const REPOSITORY = 'https://github.com/Junhan2/lever'
 
 const DEFAULTS = {
