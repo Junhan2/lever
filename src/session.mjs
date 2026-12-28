@@ -196,6 +196,13 @@ export function createSession(config, events = {}) {
     hrtime: process.hrtime,
     memoryUsage: () => process.memoryUsage(),
     nextTick: (fn, ...args) => process.nextTick(fn, ...args),
+    /** Tells whether a process runs (signal 0). A real signal has to go through the shell: there the checks see it, and a wrong
+     * number cannot end lever itself. The step puts that into the reply also when the code catches the error. */
+    kill: (pid, signal = 'SIGTERM') => {
+      if (signal === 0) return process.kill(pid, 0)
+      env.run().step({ kind: 'process.kill', label: `${pid} ${signal}`, ok: false, detail: 'refused' })
+      throw new Error(`process.kill() inside a run only tells whether a process runs (signal 0), so this signal was not sent. Send it with a command: await $\`kill -${String(signal).replace(/^SIG/, '')} ${pid}\``)
+    },
     exit: () => {
       throw new Error('process.exit() is not available inside a run: return a value or throw instead')
     },

@@ -179,6 +179,14 @@ test('a run can work in another folder of the project: a git worktree', async ()
   assert.equal(existsSync(path.join(tree, 'new/d.txt')), false)
 })
 
+test('process.kill tells whether a process runs, and says in the reply that it sends no signal', async () => {
+  const session = createSession(configFor(project()))
+  assert.equal((await session.run('1', 'let alive = true; try { process.kill(process.pid, 0) } catch { alive = false }; alive')).text, 'true')
+  assert.match((await session.run('2', 'process.kill(2 ** 30, 0)')).text, /^Error: kill ESRCH/)
+  assert.match((await session.run('3', "process.kill(2 ** 30, 'SIGKILL')")).text, /this signal was not sent\. Send it with a command: await \$`kill -KILL 1073741824`/)
+  assert.match((await session.run('4', "let out = 'sent'; try { process.kill(2 ** 30) } catch { out = 'already gone' }; out")).text, /^already gone\n---\n.*\nrefused: process\.kill 1073741824 SIGTERM$/)
+})
+
 test('undo in the run that made the change takes back that change', async () => {
   const dir = project({ 'a.txt': 'old', 'b.txt': 'old' })
   const session = createSession(configFor(dir))

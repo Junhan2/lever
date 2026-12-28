@@ -233,7 +233,7 @@ Claude Code(Haiku)에게 다른 사람이 시작한 빌드를 기다리게 했�
 | `mcp.<서버>.<도구>(args)` | 코드 안에서 다른 MCP 서버를 부릅니다. Claude Code 설정, `.mcp.json`, lever 설정에 있는 stdio 서버가 대상입니다. `mcp.servers()`, `mcp.tools(이름)` 로 목록을 봅니다. |
 | `help(주제)` | `shell`, `files`, `search`, `mcp`, `jobs`, `waits`, `output` 의 자세한 설명. |
 
-Node 의 모듈(`import`, `require`)도 쓸 수 있지만 lever 의 검사를 거치지 않습니다. [안전](#안전)을 보세요.
+Node 의 모듈(`import`, `require`)도 쓸 수 있지만 lever 의 검사를 거치지 않습니다. [안전](#안전)을 보세요. `process.kill(pid, 0)` 은 그 프로세스가 실행 중인지 알려 줍니다. 실제 신호와 `process.exit()` 는 거절하니 `` $`kill …` `` 과 `return` 을 쓰세요.
 
 ### 답의 모양
 
