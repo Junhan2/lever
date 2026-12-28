@@ -5,6 +5,7 @@ import path from 'node:path'
 
 export const NAME = 'lever'
 export const VERSION = '0.3.3'
+export const REPOSITORY = 'https://github.com/Junhan2/lever'
 
 const DEFAULTS = {
   maxOutput: 8000, // characters of text one run may return before the rest goes to a file
@@ -15,6 +16,7 @@ const DEFAULTS = {
   shell: null, // null: bash when present, else sh
   spillDir: null, // where cut output is saved; null: <tmp>/lever-<uid>
   waits: 'on', // commands use a sleep that ends when nothing is left to wait for
+  reports: null, // where problems with lever are kept, or 'off'; null: ~/.local/state/lever/reports
   mcpImport: ['claude', 'project'], // which MCP server lists to offer as mcp.<server>.<tool>()
 }
 
@@ -76,9 +78,11 @@ export function loadConfig(projectDir = process.env.CLAUDE_PROJECT_DIR || proces
     shell: pick('shell', process.env.LEVER_SHELL),
     spillDir: pick('spillDir', process.env.LEVER_SPILL_DIR) ?? path.join(os.tmpdir(), `${NAME}-${os.userInfo().uid}`),
     waits: pick('waits', process.env.LEVER_WAITS),
+    reports: pick('reports', process.env.LEVER_REPORTS || undefined) ?? path.join(os.homedir(), '.local', 'state', NAME, 'reports'),
     mcpImport: pick('mcpImport', envList('LEVER_MCP_IMPORT')),
     mcpServers: file.mcpServers ?? {}, // more servers for mcp.<server>, in the .mcp.json shape
   }
+  if (config.reports === 'off') config.reports = null
   if (config.hooks === 'auto') {
     // Claude Code passes CLAUDE_PROJECT_DIR to the servers it starts; other clients have no Claude Code hooks to honour.
     config.hooks = process.env.CLAUDE_PROJECT_DIR || process.env.CLAUDECODE ? 'on' : 'off'

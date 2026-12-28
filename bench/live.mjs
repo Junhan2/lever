@@ -83,7 +83,7 @@ function ask(dir, prompt, way) {
   if (way.lever) {
     // The config lives outside the copy, so the copy holds only the project files the checks compare.
     const config = path.join(mkdtempSync(path.join(os.tmpdir(), 'lever-live-config-')), 'mcp.json')
-    const server = { command: process.execPath, args: [path.join(ROOT, 'bin', 'lever.mjs')], env: { CLAUDE_PROJECT_DIR: dir } }
+    const server = { command: process.execPath, args: [path.join(ROOT, 'bin', 'lever.mjs')], env: { CLAUDE_PROJECT_DIR: dir, LEVER_REPORTS: path.join(path.dirname(config), 'reports') } }
     writeFileSync(config, JSON.stringify({ mcpServers: { lever: server } }))
     args.push('--mcp-config', config)
   }

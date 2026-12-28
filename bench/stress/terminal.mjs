@@ -167,7 +167,7 @@ async function runOne({ task, way, repeat, model, leverBin, leverEnv, dir, keep 
   const after = way === 'lever' ? ['--disallowedTools', ...BUILT_IN] : way === 'lever-alone' ? ['--tools', ''] : []
   if (WAYS[way].lever) {
     // lever runs without the owner's own hooks, guards and config, like the rest of this clean setup
-    const server = { command: process.execPath, args: [leverBin], env: { CLAUDE_PROJECT_DIR: dir, LEVER_HOOKS: 'off', LEVER_CONFIG: path.join(work, 'none.json'), ...leverEnv } }
+    const server = { command: process.execPath, args: [leverBin], env: { CLAUDE_PROJECT_DIR: dir, LEVER_HOOKS: 'off', LEVER_CONFIG: path.join(work, 'none.json'), LEVER_REPORTS: path.join(work, 'reports'), ...leverEnv } }
     writeFileSync(path.join(work, 'mcp.json'), JSON.stringify({ mcpServers: { lever: server } }))
     after.unshift('--mcp-config', path.join(work, 'mcp.json'))
   }

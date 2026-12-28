@@ -62,7 +62,7 @@ function runOne({ task, way, repeat, model, leverBin, leverEnv, userSettings }) 
   if (WAYS[way].lever) {
     // lever runs without the owner's own hooks, guards and config, like the rest of this clean setup
     configDir = mkdtempSync(path.join(os.tmpdir(), 'lever-stress-config-'))
-    const server = { command: process.execPath, args: [leverBin], env: { CLAUDE_PROJECT_DIR: dir, LEVER_HOOKS: 'off', LEVER_CONFIG: path.join(configDir, 'none.json'), ...leverEnv } }
+    const server = { command: process.execPath, args: [leverBin], env: { CLAUDE_PROJECT_DIR: dir, LEVER_HOOKS: 'off', LEVER_CONFIG: path.join(configDir, 'none.json'), LEVER_REPORTS: path.join(configDir, 'reports'), ...leverEnv } }
     writeFileSync(path.join(configDir, 'mcp.json'), JSON.stringify({ mcpServers: { lever: server } }))
     flags.push('--mcp-config', path.join(configDir, 'mcp.json'))
   }
@@ -96,7 +96,7 @@ function runOne({ task, way, repeat, model, leverBin, leverEnv, userSettings }) 
           if (block.type === 'tool_use') {
             names.set(block.id, block.name)
             tools.push(block.name)
-            if (block.name === LEVER) leverCalls.set(block.id, { code: String(block.input?.code ?? '').slice(0, 1500) })
+            if (block.name === LEVER) leverCalls.set(block.id, { code: String(block.input?.code ?? '').slice(0, 1500), problem: block.input?.lever_problem })
           } else if (block.type === 'tool_result') {
             const text = typeof block.content === 'string' ? block.content : (block.content ?? []).map(part => part.text ?? '').join(' ')
             if (block.is_error) errors.push({ tool: names.get(block.tool_use_id) ?? '?', text: text.slice(0, 400) })

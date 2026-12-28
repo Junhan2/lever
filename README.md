@@ -209,6 +209,7 @@ One tool, `run`:
 | `code` | JavaScript. `await` works at the top level. The last expression, or a top-level `return`, is the result. |
 | `background` | `true` starts the code as a job and replies at once. |
 | `timeout` | Seconds before the run stops (default 600; for a background job 7200). |
+| `lever_problem` | What lever itself got wrong or lacks, in one sentence. See [Problems with lever](#problems-with-lever). |
 
 The tool description is about 1.6 KB. Claude Code loads it up front (`anthropic/alwaysLoad`), so the first call needs no tool search. Details that the model rarely needs are behind `help(topic)`.
 
@@ -302,6 +303,18 @@ Claude Code added an experimental Code Mode in v2.1.323 (November 2026). The lef
 - `import()` of a project file keeps the copy that it loaded first. When the file changed since then, a note says so. To run the new code, start a process (`` $`node file.mjs` ``).
 - Without ripgrep, `.gitignore` support is the usual subset (comments, `!`, anchored and folder-only patterns). `.git/info/exclude` and the global ignore file are not read.
 
+## Problems with lever
+
+The agent that has to work around a bug or a gap in lever is the first to know about it, and often the only one. So it can say so in the same call, in the input `lever_problem`.
+
+1. lever keeps the sentence on your computer, together with the last runs and their replies, in `~/.local/state/lever/reports`. Nothing is sent.
+2. The reply carries a note for you, and the agent passes it on in its answer. An agent that works for another agent may not reach you, so up to two later sessions bring the note again until you have looked.
+3. `lever report` shows what was noted. `lever report 3 send` opens GitHub's form for a new issue with number 3 filled in: you read it, change what you like, and post it with the button there. `lever report 3 drop` ends the notes about it.
+
+Only the sentence and the versions of lever, the client, Node and the system go into the form. Paths in your own folders, addresses and anything that looks like a key are taken out of the sentence first. The code and the replies stay on your computer. `lever report 3` prints them, for you or for an agent that is to fix the problem ([CONTRIBUTING.md](CONTRIBUTING.md)).
+
+The same problem in other words adds to the same number. Errors in your project or in the agent's code are not for this input. `LEVER_REPORTS=off` turns all of it off and takes the input away.
+
 ## Settings
 
 Environment variables come first, then `~/.config/lever/config.json` (or the file that `LEVER_CONFIG` names), then the defaults.
@@ -317,6 +330,7 @@ Environment variables come first, then `~/.config/lever/config.json` (or the fil
 | `LEVER_SHELL` | `shell` | `bash`, else `sh` | The shell for `$` |
 | `LEVER_WAITS` | `waits` | `on` | `off`: the system's `sleep` in lever's commands |
 | `LEVER_SPILL_DIR` | `spillDir` | `<tmp>/lever-<uid>` | Where long replies are saved |
+| `LEVER_REPORTS` | `reports` | `~/.local/state/lever/reports` | Where problems with lever are kept, or `off` |
 | `LEVER_MCP_IMPORT` | `mcpImport` | `claude:project` | Which server lists `mcp` offers: `claude` (Claude Code's settings), `project` (`.mcp.json`) |
 | | `mcpServers` | none | More MCP servers, in the `.mcp.json` format |
 | `LEVER_RG` | | ripgrep on `PATH` | The ripgrep to use, or `off` |
@@ -331,6 +345,7 @@ The project folder is `CLAUDE_PROJECT_DIR` when the client sets it. Otherwise it
 | `lever run -e 'code'`, `lever run file.js`, `lever run -` | Runs code once in the current folder and prints the reply |
 | `lever install`, `lever uninstall` | Adds lever to Claude Code and Codex, or removes it (`--claude`, `--codex`, `--scope`, `--force`, `--dry-run`) |
 | `lever waits`, `lever waits on`, `lever waits off` | Shows, turns on or turns off the early end of `sleep` in Claude Code's Bash commands: one `SessionStart` hook in your `settings.json` |
+| `lever report`, `lever report 3`, `lever report 3 send`, `lever report 3 drop` | Shows the problems with lever that agents noted, shows one with the runs around it, opens GitHub's form for it, or ends the notes about it |
 | `lever doctor` | Checks Node, ripgrep, hooks, guard modules, MCP servers and registration, and runs one test |
 
 ## Development

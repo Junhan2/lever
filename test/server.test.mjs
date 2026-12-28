@@ -1,15 +1,17 @@
 // The real thing over stdio: start bin/lever.mjs and talk MCP to it.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import path from 'node:path'
 import readline from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { listReports } from '../src/reports.mjs'
 import { project } from './support.mjs'
 
 const BIN = fileURLToPath(new URL('../bin/lever.mjs', import.meta.url))
 
 function connect(dir, env = {}) {
-  const child = spawn(process.execPath, [BIN], { cwd: dir, env: { ...process.env, CLAUDE_PROJECT_DIR: '', CLAUDECODE: '', LEVER_HOOKS: 'off', ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [BIN], { cwd: dir, env: { ...process.env, CLAUDE_PROJECT_DIR: '', CLAUDECODE: '', LEVER_HOOKS: 'off', LEVER_REPORTS: 'off', ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
   const waiting = new Map()
   const notes = []
   let stderr = ''
@@ -121,5 +123,31 @@ test('a loop that never yields is ended and the next run still works', async () 
   assert.match(stuck.result.content[0].text, /stopped after 400 ms; the code did not give control back/)
   const after = await client.request('tools/call', { name: 'run', arguments: { code: 'typeof state.kept' } })
   assert.equal(after.result.content[0].text, 'undefined') // a fresh thread, as the reply said
+  })
+})
+
+test('lever_problem is kept, and this session and a later one get a note for the user', async () => {
+  const dir = project({ 'a.txt': 'alpha' })
+  const kept = { LEVER_REPORTS: path.join(dir, 'kept') }
+  const run = async (client, args) => (await client.request('tools/call', { name: 'run', arguments: args })).result
+  const said = 'process.kill is not a function inside run; expected it to work as in Node.'
+  await withClient(dir, kept, async client => {
+    await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '9' } })
+    assert.equal((await client.request('tools/list', {})).result.tools[0].inputSchema.properties.lever_problem.type, 'string')
+    // errors of the project or of the code are no report
+    assert.doesNotMatch((await run(client, { code: 'await $`exit 3`' })).content[0].text, /for your user/)
+    assert.deepEqual(listReports(kept.LEVER_REPORTS), [])
+    assert.match((await run(client, { code: "await read('a.txt')", lever_problem: said })).content[0].text, /^alpha\n---\n1 read .*\n---\nnote for your user, from lever; .* number 1, and nothing was sent\..* report$/)
+    const alone = await run(client, { code: '', lever_problem: said })
+    assert.deepEqual([alone.isError, /already noted/.test(alone.content[0].text)], [false, true])
+    assert.equal((await run(client, { code: '' })).isError, true)
+  })
+  assert.match(listReports(kept.LEVER_REPORTS)[0].where, / in claude-code 9, Node v/)
+  await withClient(dir, kept, async client => {
+    assert.match((await run(client, { code: '1' })).content[0].text, /^1\n---\nnote for your user, .* 1 problem with lever in earlier sessions/)
+    assert.equal((await run(client, { code: '2' })).content[0].text, '2')
+  })
+  await withClient(dir, {}, async client => {
+    assert.equal((await client.request('tools/list', {})).result.tools[0].inputSchema.properties.lever_problem, undefined)
   })
 })

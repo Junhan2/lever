@@ -5,8 +5,9 @@
 //   lever install [--claude] [--codex] [--scope user|project|local] [--force] [--dry-run]
 //   lever uninstall [--claude] [--codex] [--scope ...] [--dry-run]
 //   lever waits [on|off]       let the sleeps in Claude Code's Bash commands end when nothing is left to wait for
+//   lever report [N [send|drop]]  show the problems with lever that agents noted here; send one as a GitHub issue
 //   lever doctor               check the setup
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -16,6 +17,7 @@ import { claudeDir, loadGuardModules, loadHooks, readSettings } from '../src/gua
 import { serverList } from '../src/helpers/mcp.mjs'
 import { findRipgrep } from '../src/helpers/search.mjs'
 import { canWatch, WAITS_DIR } from '../src/helpers/until.mjs'
+import { issueFor, listReports, problems, saveReport, TELLS } from '../src/reports.mjs'
 import { createRunner } from '../src/runner.mjs'
 import { startServer } from '../src/server.mjs'
 
@@ -51,8 +53,17 @@ function serverCommand() {
   return [node, realpathSync(fileURLToPath(import.meta.url))]
 }
 
+const quoted = part => (/[\s'"]/.test(part) ? JSON.stringify(part) : part)
+
+/** What to type in a shell, in any folder, to start this copy of lever. */
+function ownCommand() {
+  const [node, file] = serverCommand()
+  const named = onPath(NAME)
+  return named && realpathSync(named) === file ? NAME : `${onPath('node') ? 'node' : quoted(node)} ${quoted(file)}`
+}
+
 function runCommand(file, args, dryRun) {
-  const shown = [file, ...args].map(part => (/[\s'"]/.test(part) ? JSON.stringify(part) : part)).join(' ')
+  const shown = [file, ...args].map(quoted).join(' ')
   if (dryRun) {
     console.log(`would run: ${shown}`)
     return { status: 0, stdout: '', stderr: '' }
@@ -151,6 +162,63 @@ function waits() {
   return 0
 }
 
+/** Prints what agents and commands wrote. Control characters show as \x1b, so they cannot act on the terminal. */
+const print = text => console.log(text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, char => `\\x${char.charCodeAt(0).toString(16).padStart(2, '0')}`))
+
+/** Shows the problems with lever that agents noted on this computer. For one of them: what would be sent and what was
+ * run around it, GitHub's form for a new issue (`send`), or the end of its notes (`drop`). */
+function report() {
+  const { reports: dir } = loadConfig()
+  if (!dir) {
+    print('Problems with lever are not noted on this computer (reports is off).')
+    return 0
+  }
+  const command = `${ownCommand()} report`
+  const list = listReports(dir)
+  const [number, action] = rest
+  if (number === undefined) {
+    const open = list.filter(one => !one.done)
+    const done = list.filter(one => one.done).map(one => `${one.id} (${one.done})`)
+    if (open.length) {
+      print(`Agents noted ${problems(open.length)} with lever. The notes are only on this computer.\n`)
+      for (const one of open) {
+        const last = one.again.at(-1) ?? one
+        print(`${one.id}. ${one.problem}\n   seen ${one.again.length ? `${one.again.length + 1} times, last` : 'once,'} on ${new Date(last.at).toLocaleDateString()} with ${last.where}\n`)
+      }
+      print(`To see one with what was run around it:  ${command} ${open[0].id}`)
+      print(`To send it to the makers of lever:       ${command} ${open[0].id} send`)
+      print(`To hear no more of it:                   ${command} ${open[0].id} drop`)
+      for (const one of open) saveReport(dir, { ...one, tells: TELLS }) // the user has seen it
+    } else print('No problem with lever is waiting on this computer.')
+    if (done.length) print(`\nDone: ${done.join(', ')}`)
+    return 0
+  }
+  const one = list.find(({ id }) => String(id) === number)
+  if (!one || ![undefined, 'send', 'drop'].includes(action)) {
+    console.error(one ? `Usage: ${command} ${number} [send|drop]` : `There is no problem ${number}. To see them all: ${command}`)
+    return 2
+  }
+  const { title, body, link } = issueFor(one)
+  if (action === undefined) {
+    print(`What would be sent (you can change it in the form):\n\nTitle: ${title}\n\n${body}\n`)
+    print(`What stays on this computer: the runs up to the report, in ${one.folder}`)
+    for (const [i, { code, reply }] of one.runs.entries()) print(`\n--- run ${i + 1} of ${one.runs.length}\n${code}${reply === undefined ? '' : `\n--- its reply\n${reply}`}`)
+    print(`\nTo send it: ${command} ${number} send`)
+    return 0
+  }
+  const today = new Date().toLocaleDateString()
+  if (action === 'drop') {
+    saveReport(dir, { ...one, runs: [], done: `dropped on ${today}` })
+    print(`Problem ${number} is dropped, with the runs around it. Agents do not bring it up again.`)
+    return 0
+  }
+  const opener = onPath(process.platform === 'darwin' ? 'open' : 'xdg-open')
+  if (opener) spawn(opener, [link], { detached: true, stdio: 'ignore' }).unref()
+  saveReport(dir, { ...one, done: `form opened on ${today}` })
+  print(`GitHub's form for a new issue opens in your browser, filled in. It is posted only when you press the button there.\nIf no browser opens, use this link:\n\n${link}`)
+  return 0
+}
+
 async function runOnce() {
   const config = loadConfig(process.cwd())
   let code
@@ -199,6 +267,8 @@ async function doctor() {
   } catch (error) {
     ok(false, `cannot write ${config.spillDir}: ${error.message}`)
   }
+  const noted = config.reports ? listReports(config.reports).filter(one => !one.done).length : 0
+  if (noted) ok(null, `${problems(noted)} with lever noted on this computer: ${ownCommand()} report`)
   const runner = createRunner(config)
   const started = Date.now()
   const reply = await runner.run("await $`echo ok`.text()", { autoBackgroundMs: 0 })
@@ -215,13 +285,14 @@ async function doctor() {
 
 const commands = {
   serve: () => {
-    startServer(loadConfig(), { onClose: () => process.exit(0) })
+    startServer(loadConfig(), { onClose: () => process.exit(0), reportCommand: `${ownCommand()} report` })
     return null
   },
   run: runOnce,
   install,
   uninstall,
   waits,
+  report,
   doctor,
   version: () => {
     console.log(VERSION)
