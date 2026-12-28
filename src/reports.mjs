@@ -25,9 +25,9 @@ export function clean(text, projectDir) {
   // the project can be in any place; below /home it goes the way of the other paths
   for (const dir of [realPath(projectDir), projectDir]) if (dir.length > 1) line = line.replaceAll(dir, '/home/project')
   line = line
-    .replace(/([a-z][\w+.-]*:\/\/)[^\s'"`]*@/gi, '$1<removed>@') // the name and password in postgres://name:password@localhost
     .replace(QUOTED_PATH, '<path>')
     .replace(BARE_PATH, '<path>')
+    .replace(/([a-z][\w+.-]*:\/\/)[^\s'"`]*@/gi, '$1<removed>@') // the name and password in postgres://name:password@localhost
     .replace(/[^\s/@:'"`]+(?::[^\s/@]+)?@[\w-]+(?:\.[\w-]+)+/g, '<address>')
     .replace(/\b([\w-]*(?:password|passwd|pwd|secret|token|api_?key|[_-]key)\w*["']?\s*[=:]\s*["']?)[^\s"',;]+/gi, '$1<removed>')
     .replace(/(?<![\w+-])(?=[\w+-]*\d)(?=[\w+-]*[a-z])[\w+-]{20,}/gi, '<removed>')

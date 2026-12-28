@@ -16,7 +16,7 @@ test('what may be sent holds no paths of the user, addresses or keys', () => {
   for (const [said, sent] of [
     [GLOB, GLOB],
     ["read('/Users/ana/Big Client/a.txt') failed in /home/ana/work/acme, and ~/acme/b.txt too", "read('<path>') failed in <path>, and <path> too"],
-    ['commands ran in /data/acme/src and file:///Users/ana/x.html', 'commands ran in <path> and file://<path>'],
+    ['commands ran in /data/acme/src and file:///Users/ana/@acme/x.html', 'commands ran in <path> and file://<path>'],
     ['the /usr/bin/perl stand-in and /tmp/a.log and src/home/x.ts stay', 'the /usr/bin/perl stand-in and /tmp/a.log and src/home/x.ts stay'],
     ['password=hunter2 "token": "abc" sk-ant-api03-AbCd_1234567890 ana@example.co.kr', 'password=<removed> "token": "<removed>" <removed> <address>'],
     ['postgres://admin:hunter2@localhost:5432/db and redis://:pw@10.0.0.7 and AWS_ACCESS_KEY=x', 'postgres://<removed>@localhost:5432/db and redis://<address> and AWS_ACCESS_KEY=<removed>'],
