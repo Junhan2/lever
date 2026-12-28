@@ -97,7 +97,8 @@ export function createReports({ reports: dir, projectDir }, command) {
   const told = new Set() // the problems this session was asked to tell the user about
   let isFirst = true
   // Addressed to the user on purpose: models hand such a note on, and ignore a tool that tells them to say something
-  // (Opus, for a note about an earlier session: 4 of 4 against 0 of 10).
+  // (Opus, for a note about an earlier session: 4 of 4 against 0 of 10). Codex hands it on only because the description
+  // of lever_problem says so (4 of 4 against 0 of 4).
   const letter = (text, it) => `note for your user, from lever; pass it on when you finish: ${text} This shows ${it}, and can send ${it} to the makers of lever: ${command}`
 
   return {

@@ -14,7 +14,7 @@ const CACHE = { ttlMs: 3_600_000, cacheScope: 'public' }
 const HEARTBEAT = 15_000
 
 const LEVER_PROBLEM =
-  'When lever itself gave a wrong or missing result, or lacks something: say in one English sentence what happened and what you expected, without names or paths from the project. Send it with the code that works around it, or with empty code. Leave it out otherwise. It is kept on this computer; the user decides whether to report it.'
+  'When lever itself gave a wrong or missing result, or lacks something: say in one English sentence what happened and what you expected, without names or paths from the project. Send it with the code that works around it, or with empty code. Leave it out otherwise. It is kept on this computer, and the user decides whether to report it: when a reply has a note for your user, end your answer with it.'
 
 const runTool = config => ({
   name: 'run',
