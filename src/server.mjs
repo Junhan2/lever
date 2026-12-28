@@ -4,6 +4,7 @@ import readline from 'node:readline'
 import { NAME, VERSION } from './config.mjs'
 import { INSTRUCTIONS, toolDescription } from './docs.mjs'
 import { pruneSpill } from './format.mjs'
+import { createReports } from './reports.mjs'
 import { createRunner } from './runner.mjs'
 
 const PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
@@ -11,6 +12,9 @@ const INITIALIZE_LATEST = '2025-11-25' // the newest version that still uses ini
 const META = 'io.modelcontextprotocol/'
 const CACHE = { ttlMs: 3_600_000, cacheScope: 'public' }
 const HEARTBEAT = 15_000
+
+const LEVER_PROBLEM =
+  'When lever itself gave a wrong or missing result, or lacks something: say in one English sentence what happened and what you expected, without names or paths from the project. Send it with the code that works around it, or with empty code. Leave it out otherwise. It is kept on this computer; the user decides whether to report it.'
 
 const runTool = config => ({
   name: 'run',
@@ -22,6 +26,7 @@ const runTool = config => ({
       code: { type: 'string', description: 'JavaScript to run. await works at the top level; the last expression or a top-level return is the result.' },
       background: { type: 'boolean', description: 'Start it as a job and reply at once; get the reply later with jobs.wait(id).' },
       timeout: { type: 'number', description: 'Seconds before the run is stopped (default 600; background 7200).' },
+      ...(config.reports && { lever_problem: { type: 'string', description: LEVER_PROBLEM } }),
     },
     required: ['code'],
     additionalProperties: false,
@@ -38,13 +43,14 @@ function autoBackgroundFor(clientName, configured) {
   return /claude/i.test(clientName ?? '') ? 0 : 50_000
 }
 
-export function startServer(config, { input = process.stdin, output = process.stdout, onClose } = {}) {
+export function startServer(config, { input = process.stdin, output = process.stdout, onClose, reportCommand = `${NAME} report` } = {}) {
   pruneSpill(config.spillDir)
   const runner = createRunner(config)
+  const reports = config.reports ? createReports(config, reportCommand) : null
   const tools = [runTool(config)]
   const serverInfo = { name: NAME, title: 'lever', version: VERSION }
   const active = new Map()
-  let clientName = ''
+  let client = {} // its name and version
 
   const send = message => output.write(`${JSON.stringify(message)}\n`)
   const reply = (id, result) => send({ jsonrpc: '2.0', id, result: { ...result, _meta: { ...result._meta, [`${META}serverInfo`]: serverInfo } } })
@@ -53,8 +59,10 @@ export function startServer(config, { input = process.stdin, output = process.st
   async function callTool(id, params) {
     if (params?.name !== 'run') return fail(id, -32602, `Unknown tool: ${params?.name}`)
     const args = params.arguments ?? {}
-    if (typeof args.code !== 'string' || args.code.trim() === '') {
-      return reply(id, { content: [{ type: 'text', text: 'run needs code: a string of JavaScript.' }], isError: true })
+    const code = typeof args.code === 'string' ? args.code : ''
+    const heard = reports?.hear(args.lever_problem, code, [client.name, client.version].filter(Boolean).join(' '))
+    if (code.trim() === '') {
+      return reply(id, { content: [{ type: 'text', text: heard ?? 'run needs code: a string of JavaScript.' }], isError: !heard })
     }
     const controller = new AbortController()
     active.set(id, controller)
@@ -72,17 +80,20 @@ export function startServer(config, { input = process.stdin, output = process.st
     }, HEARTBEAT)
     try {
       const seconds = Number(args.timeout)
-      const result = await runner.run(args.code, {
+      const result = await runner.run(code, {
         background: args.background === true,
         timeoutMs: Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, config.backgroundTimeoutMs) : undefined,
-        autoBackgroundMs: autoBackgroundFor(clientName, config.autoBackgroundMs),
+        autoBackgroundMs: autoBackgroundFor(client.name, config.autoBackgroundMs),
         signal: controller.signal,
         onStep: label => {
           if (Date.now() - lastSent >= 3000) progress(label)
         },
       })
       // A cancelled request gets no response (MCP cancellation rules).
-      if (!controller.signal.aborted) reply(id, { content: [{ type: 'text', text: result.text }], isError: result.isError })
+      if (controller.signal.aborted) return
+      reports?.ran(code, result.text)
+      const notes = [reports?.waiting(), heard].filter(Boolean).join('\n')
+      reply(id, { content: [{ type: 'text', text: notes ? `${result.text}\n---\n${notes}` : result.text }], isError: result.isError })
     } finally {
       clearInterval(heartbeat)
       active.delete(id)
@@ -95,14 +106,14 @@ export function startServer(config, { input = process.stdin, output = process.st
     const { id, method, params } = message
     const isRequest = id !== undefined && id !== null
     const meta = params?._meta ?? {}
-    if (meta[`${META}clientInfo`]?.name) clientName = meta[`${META}clientInfo`].name
+    if (meta[`${META}clientInfo`]?.name) client = meta[`${META}clientInfo`]
     const asked = meta[`${META}protocolVersion`]
     if (isRequest && asked && !PROTOCOL_VERSIONS.includes(asked)) {
       return fail(id, -32022, `Unsupported protocol version ${asked}`, { supported: PROTOCOL_VERSIONS, requested: asked })
     }
     switch (method) {
       case 'initialize': {
-        clientName = params?.clientInfo?.name ?? clientName
+        client = params?.clientInfo ?? client
         const version = PROTOCOL_VERSIONS.includes(params?.protocolVersion) && params.protocolVersion !== PROTOCOL_VERSIONS[0] ? params.protocolVersion : INITIALIZE_LATEST
         return reply(id, { protocolVersion: version, capabilities: { tools: { listChanged: false } }, serverInfo, instructions: INSTRUCTIONS })
       }

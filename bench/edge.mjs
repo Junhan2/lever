@@ -495,7 +495,7 @@ const configFile = path.join(dir, 'lever-config.json')
 writeFileSync(path.join(dir, 'crash-server.mjs'), "process.stdin.on('data', chunk => { for (const line of String(chunk).split('\\n').filter(Boolean)) { const m = JSON.parse(line); if (m.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'crash', version: '1' } } })); else if (m.method === 'tools/call') { console.error('crash server: giving up'); process.exit(7) } else if (m.id !== undefined) console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { tools: [] } })) } })\n")
 writeFileSync(path.join(dir, 'noisy-server.mjs'), `console.log('starting up, please wait...'); console.log('{ not json'); await import(${JSON.stringify(ECHO)})\n`)
 writeFileSync(configFile, JSON.stringify({ mcpServers: { echo: { command: process.execPath, args: [ECHO] }, crash: { command: process.execPath, args: [path.join(dir, 'crash-server.mjs')] }, noisy: { command: process.execPath, args: [path.join(dir, 'noisy-server.mjs')] } } }))
-const baseEnv = { LEVER_CONFIG: configFile, LEVER_MCP_IMPORT: 'none', LEVER_SPILL_DIR: path.join(dir, '.spill') }
+const baseEnv = { LEVER_REPORTS: 'off', LEVER_CONFIG: configFile, LEVER_MCP_IMPORT: 'none', LEVER_SPILL_DIR: path.join(dir, '.spill') }
 const context = {
   dir,
   async fresh(env = {}, clientName) {

@@ -209,6 +209,7 @@ Claude Code(Haiku)에게 다른 사람이 시작한 빌드를 기다리게 했�
 | `code` | JavaScript. 맨 바깥에서 `await` 를 쓸 수 있습니다. 마지막 식이나 맨 바깥의 `return` 이 결과입니다. |
 | `background` | `true` 면 작업으로 시작하고 바로 답합니다. |
 | `timeout` | 실행을 멈출 때까지의 초(기본 600, 백그라운드 작업은 7200). |
+| `lever_problem` | lever 자체가 잘못했거나 없는 기능을 한 문장으로 적는 칸. [lever 의 문제 알리기](#lever-의-문제-알리기)를 보세요. |
 
 도구 설명은 약 1.6 KB 입니다. Claude Code 는 이 도구를 처음부터 올려 두므로(`anthropic/alwaysLoad`) 첫 호출 전에 도구 검색을 하지 않습니다. 모델에게 드물게 필요한 내용은 `help(주제)` 뒤에 있습니다.
 
@@ -302,6 +303,18 @@ Claude Code 는 v2.1.323(2026년 11월)에서 실험 기능 Code Mode 를 넣었
 - 프로젝트 파일을 `import()` 하면 처음 읽은 사본이 계속 쓰입니다. 그 뒤에 파일이 바뀌었으면 답에 안내가 나옵니다. 새 코드를 돌리려면 프로세스를 띄웁니다(`` $`node file.mjs` ``).
 - ripgrep 이 없을 때 `.gitignore` 는 흔히 쓰는 문법만 따릅니다(주석, `!`, 위치가 고정된 패턴, 폴더 전용 패턴). `.git/info/exclude` 와 전역 ignore 파일은 읽지 않습니다.
 
+## lever 의 문제 알리기
+
+lever 의 버그나 빠진 기능을 가장 먼저 아는 쪽은 그것을 피해서 코드를 짜야 하는 에이전트이고, 그 에이전트만 알고 끝날 때가 많습니다. 그래서 에이전트는 피해 가는 바로 그 호출의 `lever_problem` 칸에 무엇이 잘못됐는지 적을 수 있습니다.
+
+1. lever 는 그 문장을 직전 실행들의 코드와 답과 함께 사용자 컴퓨터의 `~/.local/state/lever/reports` 에 남깁니다. 아무것도 보내지 않습니다.
+2. 답에는 사용자 앞으로 쓴 쪽지가 붙고, 에이전트가 자기 답에서 전해 줍니다. 다른 에이전트 밑에서 일하는 에이전트의 말은 사용자에게 닿지 않을 수 있으므로, 사용자가 볼 때까지 이후 세션에서 두 번까지 다시 알립니다.
+3. `lever report` 는 남은 기록을 보여 줍니다. `lever report 3 send` 는 3번 내용을 채운 GitHub 새 이슈 화면을 엽니다. 읽고, 고치고 싶은 곳을 고친 다음, 직접 버튼을 눌러야 보내집니다. `lever report 3 drop` 은 3번을 더 알리지 않게 합니다.
+
+이슈 화면에는 그 문장과 lever·클라이언트·Node·운영체제의 버전만 들어갑니다. 문장에서도 사용자 폴더의 경로, 메일 주소, 키처럼 보이는 글자는 먼저 지웁니다. 코드와 답은 사용자 컴퓨터에만 남습니다. `lever report 3` 이 그것을 보여 주므로, 직접 고치거나 에이전트에게 고치게 할 때 쓰면 됩니다([CONTRIBUTING.md](CONTRIBUTING.md), 영어).
+
+같은 문제를 다른 말로 적어도 같은 번호에 쌓입니다. 프로젝트의 오류나 에이전트가 짠 코드의 오류는 이 칸에 적는 것이 아닙니다. `LEVER_REPORTS=off` 로 두면 이 기능이 모두 꺼지고 입력 칸도 없어집니다.
+
 ## 설정
 
 환경 변수가 먼저이고, 그다음 `~/.config/lever/config.json`(또는 `LEVER_CONFIG` 가 가리키는 파일), 마지막이 기본값입니다.
@@ -317,6 +330,7 @@ Claude Code 는 v2.1.323(2026년 11월)에서 실험 기능 Code Mode 를 넣었
 | `LEVER_SHELL` | `shell` | `bash`, 없으면 `sh` | `$` 가 쓰는 셸 |
 | `LEVER_WAITS` | `waits` | `on` | `off`: lever 의 명령에서 시스템의 `sleep` 을 씁니다 |
 | `LEVER_SPILL_DIR` | `spillDir` | `<tmp>/lever-<uid>` | 긴 답을 저장하는 곳 |
+| `LEVER_REPORTS` | `reports` | `~/.local/state/lever/reports` | lever 의 문제를 남기는 곳, 또는 `off` |
 | `LEVER_MCP_IMPORT` | `mcpImport` | `claude:project` | `mcp` 에 넣을 서버 목록: `claude`(Claude Code 설정), `project`(`.mcp.json`) |
 | | `mcpServers` | 없음 | 더 쓸 MCP 서버, `.mcp.json` 형식 |
 | `LEVER_RG` | | `PATH` 의 ripgrep | 쓸 ripgrep 경로, 또는 `off` |
@@ -331,6 +345,7 @@ Claude Code 는 v2.1.323(2026년 11월)에서 실험 기능 Code Mode 를 넣었
 | `lever run -e 'code'`, `lever run file.js`, `lever run -` | 지금 폴더에서 코드를 한 번 실행하고 답을 찍습니다 |
 | `lever install`, `lever uninstall` | Claude Code 와 Codex 에 lever 를 등록하거나 뺍니다(`--claude`, `--codex`, `--scope`, `--force`, `--dry-run`) |
 | `lever waits`, `lever waits on`, `lever waits off` | Claude Code 의 Bash 명령에서 `sleep` 이 일찍 끝나게 하는 기능을 보여 주거나, 켜거나, 끕니다. `settings.json` 의 `SessionStart` hook 하나입니다 |
+| `lever report`, `lever report 3`, `lever report 3 send`, `lever report 3 drop` | 에이전트가 적어 둔 lever 의 문제를 보여 주거나, 하나를 그때의 실행과 함께 보여 주거나, GitHub 이슈 화면을 열거나, 더 알리지 않게 합니다 |
 | `lever doctor` | Node, ripgrep, hook, 가드 모듈, MCP 서버, 등록 상태를 점검하고 시험 실행을 한 번 합니다 |
 
 ## 개발
