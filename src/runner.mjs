@@ -110,14 +110,14 @@ export function createRunner(config) {
     }
   }
 
-  /** options: { timeoutMs, background, autoBackgroundMs, signal, onStep(label) } → Promise<{ text, isError, file }> */
+  /** options: { timeoutMs, background, autoBackgroundMs, signal, onStep(label), dir } → Promise<{ text, isError, file }> */
   function run(code, options = {}) {
     if (!worker) start()
     const id = String(++seq)
     const background = Boolean(options.background)
     const limit = options.timeoutMs ?? (background ? config.backgroundTimeoutMs : config.timeoutMs)
     const softLimitMs = !background && options.autoBackgroundMs > 0 ? options.autoBackgroundMs : null
-    worker.postMessage({ type: 'run', id, code, timeoutMs: limit, softLimitMs })
+    worker.postMessage({ type: 'run', id, code, timeoutMs: limit, softLimitMs, dir: options.dir })
     return new Promise(resolve => {
       const entry = { resolve, worker, startedAt: Date.now(), waits: 0, timers: [], answered: false, fixedLimit: options.timeoutMs !== undefined, onStep: options.onStep }
       pending.set(id, entry)

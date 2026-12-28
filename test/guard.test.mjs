@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -71,6 +71,20 @@ test('rules see the folder of a command, and a hook that wants another input sto
   assert.match((await guard.before('Bash', { command: 'rm a' }, `${dir}/odd\\`)).deny, /permission rule/)
   const run = fakeRun()
   await assert.rejects(checkStep({ guard }, run, 'Read', { file_path: '/a' }, 'a'), /another input/)
+})
+
+test('for a run in a git worktree the rules start there too, and a hook gets that folder', { skip: process.platform === 'win32' }, async () => {
+  const say = `printf '{"hookSpecificOutput":{"additionalContext":"%s %s %s"}}' "$(pwd -P)" "$CLAUDE_PROJECT_DIR" "$(grep -o '"cwd":"[^"]*"' | tr -d '"')"`
+  const dir = project({ permissions: { deny: ['Read(./a/key.txt)', 'Edit(/b.txt)', 'Bash(cd *)'] }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: say }] }] } })
+  const tree = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'lever-tree-')))
+  const guard = createGuard({ projectDir: dir, here: () => tree, hooks: 'on' })
+  for (const folder of [dir, tree]) {
+    assert.match((await guard.before('Read', { file_path: path.join(folder, 'a', 'key.txt') })).deny, /permission rule/)
+    assert.match((await guard.before('Write', { file_path: path.join(folder, 'b.txt') })).deny, /permission rule/)
+    assert.equal(guard.hidden(path.join(folder, 'a', 'key.txt')), true)
+  }
+  assert.deepEqual(await guard.before('Bash', { command: 'ls' }), { notes: [`${tree} ${dir} cwd:${tree}`], input: { command: 'ls' } })
+  assert.match((await guard.before('Bash', { command: 'ls' }, dir)).deny, /permission rule Bash\(cd \*\)/) // seen as cd to another folder
 })
 
 test('a denied file stays out of lists that reach it through a linked folder', { skip: process.platform === 'win32' }, async () => {

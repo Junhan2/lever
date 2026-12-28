@@ -177,10 +177,11 @@ function compilePath(spec, source) {
   // folder/** also covers the folder itself, so a search that starts there is stopped too
   const options = { ignoreCase: IGNORE_CASE }
   const folder = pattern.endsWith('/**') && pattern.length > 3 ? globToRegExp(pattern.slice(0, -3), options) : null
-  return { negate, anchors: [...new Set([anchor, resolvePath(anchor) ?? anchor])].map(fold), regex: globToRegExp(pattern, options), folder }
+  const anchors = [anchor].flat().flatMap(folder => [folder, resolvePath(folder) ?? folder])
+  return { negate, anchors: [...new Set(anchors)].map(fold), regex: globToRegExp(pattern, options), folder }
 }
 
-/** Against the folder the rule starts from as written, and where that really is. */
+/** Against each folder the rule starts from as written, and where that really is. */
 const pathMatches = (compiled, file) => compiled.anchors.some(anchor => matchesFrom(anchor, compiled, file))
 
 function matchesFrom(anchor, compiled, file) {
@@ -233,7 +234,8 @@ export function resolvePath(file) {
   return current
 }
 
-/** sources: [{ file, root, cwd, data }] from the settings files. Each rule is compiled once, here. */
+/** sources: [{ file, root, cwd, data }] from the settings files; root and cwd are a folder or a list of folders. Each rule
+ * is compiled once, here. */
 export function createRules(sources) {
   const lists = []
   for (const source of sources) {

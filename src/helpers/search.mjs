@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, promises as fs, statSync } from 'node:fs'
 import path from 'node:path'
 import { types } from 'node:util'
+import { gitOf } from '../folder.mjs'
 import { short } from '../format.mjs'
 import { escapeRegExp, GLOB_CHARS, globRoot, globToRegExp } from '../glob.mjs'
 import { checkStep, eachLine, expandHome, noteUnknown } from './shell.mjs'
@@ -159,15 +160,21 @@ async function* walkFolder(dir, scope, rules) {
 export function createSearch(env) {
   const rg = env.rg === undefined ? findRipgrep() : env.rg
   const absolute = input => path.resolve(env.projectDir, expandHome(input))
+  const inWorktree = target => {
+    const git = gitOf(absolute(target))
+    return git !== null && git.own !== git.shared
+  }
   // Which files a search sees, the same for ripgrep and for the Node walk. node_modules is left out even where no
-  // .gitignore names it, unless the search asks for ignored files or points inside it.
+  // .gitignore names it, unless the search asks for ignored files or points inside it. A git worktree is often in a folder
+  // that the main checkout ignores (.claude/worktrees), and there the rules of the main checkout must not count.
   const scopeOf = (options, roots) => {
     const ignored = Boolean(options.ignored || options.all)
-    return { hidden: Boolean(options.hidden || options.all), ignored, modules: ignored || roots.some(root => IN_MODULES.test(root)) }
+    return { hidden: Boolean(options.hidden || options.all), ignored, modules: ignored || roots.some(root => IN_MODULES.test(root)), worktree: roots.every(inWorktree) }
   }
   /** The ripgrep arguments that say which files to look at. */
   const common = (scope, globs = [], type) => {
-    const args = ['--no-config', '--no-require-git', '--no-messages']
+    const args = ['--no-config', '--no-messages']
+    if (!scope.worktree) args.push('--no-require-git') // .gitignore files count outside git too, up to the top folder
     if (scope.hidden) args.push('--hidden', '-g', '!.git')
     if (scope.ignored) args.push('--no-ignore')
     if (!scope.modules) args.push('-g', '!node_modules')

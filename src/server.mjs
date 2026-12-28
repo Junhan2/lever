@@ -3,6 +3,7 @@
 import readline from 'node:readline'
 import { NAME, VERSION } from './config.mjs'
 import { INSTRUCTIONS, toolDescription } from './docs.mjs'
+import { createFolders } from './folder.mjs'
 import { pruneSpill } from './format.mjs'
 import { createReports } from './reports.mjs'
 import { createRunner } from './runner.mjs'
@@ -47,6 +48,7 @@ export function startServer(config, { input = process.stdin, output = process.st
   pruneSpill(config.spillDir)
   const runner = createRunner(config)
   const reports = config.reports ? createReports(config, reportCommand) : null
+  const folders = createFolders(config.projectDir)
   const tools = [runTool(config)]
   const serverInfo = { name: NAME, title: 'lever', version: VERSION }
   const active = new Map()
@@ -59,15 +61,17 @@ export function startServer(config, { input = process.stdin, output = process.st
 
   async function callTool(id, params) {
     if (params?.name !== 'run') return fail(id, -32602, `Unknown tool: ${params?.name}`)
+    const meta = params._meta ?? {}
+    // Only the client knows where its session works now (folder.mjs). It makes the call again, with its answer and the
+    // requestState; that takes 1 to 2 ms.
+    if (meta[`${META}clientCapabilities`]?.roots && params.requestState === undefined && folders.canDiffer()) {
+      return reply(id, { resultType: 'input_required', inputRequests: { folder: { method: 'roots/list' } }, requestState: 'folder' })
+    }
     const args = params.arguments ?? {}
     const code = typeof args.code === 'string' ? args.code : ''
-    const heard = reports?.hear(args.lever_problem, code, [client.name, client.version].filter(Boolean).join(' '))
-    if (code.trim() === '') {
-      return reply(id, { content: [{ type: 'text', text: heard ?? 'run needs code: a string of JavaScript.' }], isError: !heard })
-    }
     const controller = new AbortController()
     active.set(id, controller)
-    const token = params._meta?.progressToken
+    const token = meta.progressToken
     let tick = 0
     let lastSent = 0
     const progress = message => {
@@ -80,12 +84,19 @@ export function startServer(config, { input = process.stdin, output = process.st
       if (Date.now() - lastSent >= HEARTBEAT) progress(`running for ${Math.round((Date.now() - started) / 1000)} s`)
     }, HEARTBEAT)
     try {
+      const { dir, note } = await folders.folderFor(params.inputResponses?.folder?.roots, meta['claudecode/toolUseId'])
+      if (controller.signal.aborted) return
+      const heard = reports?.hear(args.lever_problem, code, [client.name, client.version].filter(Boolean).join(' '), dir)
+      if (code.trim() === '') {
+        return reply(id, { content: [{ type: 'text', text: heard ?? 'run needs code: a string of JavaScript.' }], isError: !heard })
+      }
       const seconds = Number(args.timeout)
       const result = await runner.run(code, {
         background: args.background === true,
         timeoutMs: Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, config.backgroundTimeoutMs) : undefined,
         autoBackgroundMs: autoBackgroundFor(client.name, config.autoBackgroundMs),
         signal: controller.signal,
+        dir,
         onStep: label => {
           if (Date.now() - lastSent >= 3000) progress(label)
         },
@@ -93,7 +104,7 @@ export function startServer(config, { input = process.stdin, output = process.st
       // A cancelled request gets no response (MCP cancellation rules).
       if (controller.signal.aborted) return
       reports?.ran(code, result.text)
-      const notes = [reports?.waiting(), heard].filter(Boolean).join('\n')
+      const notes = [note, reports?.waiting(), heard].filter(Boolean).join('\n')
       reply(id, { content: [{ type: 'text', text: notes ? `${result.text}\n---\n${notes}` : result.text }], isError: result.isError })
     } finally {
       clearInterval(heartbeat)

@@ -263,7 +263,7 @@ function placed(value, { quoted, heredoc, comment, line, backtick, nested, dolla
   return `${quoted.at(-1)}${quote(text)}${quoted}`
 }
 
-const isFolder = dir => {
+export const isFolder = dir => {
   try {
     return statSync(dir).isDirectory()
   } catch {

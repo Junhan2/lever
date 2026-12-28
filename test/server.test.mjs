@@ -1,10 +1,12 @@
 // The real thing over stdio: start bin/lever.mjs and talk MCP to it.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { listReports } from '../src/reports.mjs'
 import { project } from './support.mjs'
 
@@ -112,6 +114,43 @@ test('code that throws later, or drops a rejected promise, keeps the session; th
     assert.match(await run('state.kept'), /^7\n---\nnote: thrown outside the awaited code \(by a timer, an event, or a promise without await\): Error: late boom$/)
     assert.match(await run("Promise.reject(new Error('nobody waits')); 'second'"), /^second\n---\nnote: thrown outside the awaited code .*: Error: nobody waits$/)
     assert.equal(await run('state.kept'), '7')
+  })
+})
+
+test('a run works in the git worktree that the session moved to, or that the calling subagent has', { skip: process.platform === 'win32' }, async () => {
+  const dir = realpathSync(project({ 'a.txt': 'text' }))
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdio: 'ignore' })
+  const claude = path.join(dir, 'claude')
+  const session = path.join(claude, 'projects', dir.replace(/[^a-zA-Z0-9]/g, '-'), 'one')
+  const roots = folder => ({ inputResponses: { folder: { roots: [{ uri: pathToFileURL(folder).href }] } }, requestState: 'folder' })
+  const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': { roots: {} } }
+  const made = (file, id) => writeFileSync(file, `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id }] } })}\n`)
+  git('init')
+  git('add', '-A')
+  git('commit', '-m', 'start')
+  await withClient(dir, { CLAUDE_CONFIG_DIR: claude, CLAUDE_CODE_SESSION_ID: 'one' }, async client => {
+    const call = async (more, id) => (await client.request('tools/call', { name: 'run', arguments: { code: 'path = await $`pwd`.text()' }, _meta: { ...meta, 'claudecode/toolUseId': id }, ...more })).result
+    const where = async (...args) => (await call(...args)).content[0].text.split('\n---\n')[0]
+    assert.equal(await where(), dir) // without worktrees there is nothing to ask
+    git('worktree', 'add', 'one')
+    git('worktree', 'add', 'two')
+    const asked = await call()
+    assert.deepEqual([asked.resultType, asked.inputRequests], ['input_required', { folder: { method: 'roots/list' } }])
+    assert.equal(await where(roots(path.join(dir, 'one')), 'toolu_0'), path.join(dir, 'one'))
+    assert.equal(await where(roots(dir)), dir) // the session came back
+    assert.equal(await where(roots(os.tmpdir())), dir) // another repository, or none: its settings are not known
+    assert.equal(await where({ requestState: 'folder' }), dir) // no answer
+
+    mkdirSync(path.join(session, 'subagents'), { recursive: true })
+    const about = path.join(session, 'subagents', 'agent-1.meta.json')
+    writeFileSync(about, JSON.stringify({ worktreePath: path.join(dir, 'two') }))
+    made(path.join(session, 'subagents', 'agent-1.jsonl'), 'toolu_sub')
+    setTimeout(made, 100, `${session}.jsonl`, 'toolu_main') // it can come after the call
+    assert.deepEqual(await Promise.all([where(roots(dir), 'toolu_sub'), where(roots(dir), 'toolu_main')]), [path.join(dir, 'two'), dir])
+    assert.match((await call(roots(dir), 'repl_1')).content[0].text, /\n---\nnote: a subagent works in a git worktree of its own, and lever could not tell/)
+    writeFileSync(`${about}.new`, JSON.stringify({ worktreePath: path.join(dir, 'two'), finished: true }))
+    renameSync(`${about}.new`, about)
+    assert.doesNotMatch((await call(roots(dir), 'repl_2')).content[0].text, /note:/)
   })
 })
 

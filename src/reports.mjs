@@ -18,12 +18,13 @@ const PLACE = '(?:~/(?!\\.config/lever/)|/(?:Users|home|root|Volumes|media|mnt|p
 const QUOTED_PATH = new RegExp(`(?<=(['"\`]))${PLACE}[^'"\`]*(?=\\1)`, 'g')
 const BARE_PATH = new RegExp(`(?<![\\w.~-])${PLACE}[^\\s'"\`(),;]*`, 'g')
 
-/** What an agent said, as it may be sent: one line, without the user's paths, addresses and anything like a key. */
-export function clean(text, projectDir) {
+/** What an agent said, as it may be sent: one line, without the user's paths, addresses and anything like a key.
+ * `folders`: the project, and the git worktree of it that the agent works in. */
+export function clean(text, ...folders) {
   // cut first: on a very long text the patterns below take seconds
   let line = String(text).slice(0, 4 * LONGEST).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
   // the project can be in any place; below /home it goes the way of the other paths
-  for (const dir of [realPath(projectDir), projectDir]) if (dir.length > 1) line = line.replaceAll(dir, '/home/project')
+  for (const dir of folders.flatMap(folder => [realPath(folder), folder])) if (dir.length > 1) line = line.replaceAll(dir, '/home/project')
   line = line
     .replace(QUOTED_PATH, '<path>')
     .replace(BARE_PATH, '<path>')
@@ -108,9 +109,9 @@ export function createReports({ reports: dir, projectDir }, command) {
     },
 
     /** Keeps what an agent says about lever. Returns the note for its reply, or null when it says nothing. */
-    hear(said, code, client) {
+    hear(said, code, client, worktree = projectDir) {
       if (typeof said !== 'string' || said.trim().length < SHORTEST) return null
-      const seen = { at: new Date().toISOString(), problem: clean(said, projectDir), where: `lever ${VERSION}${client ? ` in ${clean(client, projectDir)}` : ''}, Node ${process.version}, ${process.platform} ${process.arch}` }
+      const seen = { at: new Date().toISOString(), problem: clean(said, projectDir, worktree), where: `lever ${VERSION}${client ? ` in ${clean(client, projectDir, worktree)}` : ''}, Node ${process.version}, ${process.platform} ${process.arch}` }
       try {
         const old = known(listReports(dir), seen.problem)
         const report = old ? { ...old, again: [...old.again, seen] } : { ...seen, folder: projectDir, runs: [...recent, ...(code.trim() ? [{ code }] : [])], again: [], tells: 0, done: null }
