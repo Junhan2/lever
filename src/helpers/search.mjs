@@ -2,7 +2,7 @@
 // names, node_modules and what .gitignore files name; ripgrep also reads .ignore files and git's own exclude files.
 // Paths come back relative to the project folder, so they can go straight into read() or edit().
 import { spawn } from 'node:child_process'
-import { existsSync, promises as fs, statSync } from 'node:fs'
+import { existsSync, promises as fs, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { types } from 'node:util'
 import { gitOf } from '../folder.mjs'
@@ -72,6 +72,40 @@ function ripgrep(rg, args, cwd, onLine) {
       resolve({ code: stopped ? 0 : code, stderr: stderr.trim(), stopped })
     })
   })
+}
+
+/** A glob of grep: whether it leaves files out, and the pattern without the ! and without a leading ./ or / */
+function globParts(glob) {
+  const not = glob.startsWith('!')
+  return { not, body: (not ? glob.slice(1) : glob).replace(/^\.?\/+/, '') }
+}
+
+/** The globs of a grep for ripgrep. A glob with a folder in it (app/*.ts) may start at the project folder or at a path of
+ * the search. ripgrep reads it only from the folder it runs in, so it gets the glob once for each of these starts. */
+function globsFrom(globs, targets, projectDir) {
+  if (!globs.some(glob => glob.includes('/'))) return globs
+  const project = realPath(projectDir)
+  const starts = ['.', projectDir, ...targets].map(start => {
+    // ripgrep matches the name of a file as it found it: below the path it was given, but without its own real folder
+    const below = path.isAbsolute(start) ? toSlash(path.relative(project, start)) : start
+    const outside = path.isAbsolute(start) && (path.isAbsolute(below) || /^\.\.(\/|$)/.test(below))
+    const name = (outside ? start : below).replace(/^\/+|\/+$/g, '').replace(/[\\*?[\]{}]/g, '\\$&')
+    // an absolute name starts with a /, which no glob from a folder fits, but **/ does
+    return `${outside ? '**/' : '/'}${name && name !== '.' ? `${name}/` : ''}`
+  })
+  return globs.flatMap(glob => {
+    const { not, body } = globParts(glob)
+    const free = !glob.includes('/') || body.startsWith('**/')
+    return (free ? [''] : [...new Set(starts)]).map(start => `${not ? '!' : ''}${start}${body}`)
+  })
+}
+
+function realPath(file) {
+  try {
+    return realpathSync(file)
+  } catch {
+    return file
+  }
 }
 
 /** The rules of one .gitignore file in the folder `base`. The usual subset: comments, `!` to take a path back, a
@@ -321,7 +355,7 @@ export function createSearch(env) {
   }
 
   async function ripgrepSearch(pattern, targets, { ignoreCase, fixed, word, multiline, globs, type, mode, before, after, max, run, scope }) {
-    const args = common(scope, globs, type)
+    const args = common(scope, globsFrom(globs, targets, env.projectDir), type)
     // $ matches before \r\n too, as in the Node search. Not with \r or \s, which match that \r themselves
     if (pattern.includes('$') && !fixed && !/\\[rs]/.test(pattern)) args.push('--crlf')
     if (ignoreCase) args.push('-i')
@@ -358,26 +392,30 @@ export function createSearch(env) {
   async function* searchFiles(targets, { globs, type, scope }) {
     if (rg) {
       const files = []
-      failIfBroken(await ripgrep(rg, ['--files', ...common(scope, globs, type), '--', ...targets], env.projectDir, line => void files.push(stripDot(toSlash(line)))))
+      failIfBroken(await ripgrep(rg, ['--files', ...common(scope, globsFrom(globs, targets, env.projectDir), type), '--', ...targets], env.projectDir, line => void files.push(stripDot(toSlash(line)))))
       yield* files
       return
     }
     const filters = globs.map(g => {
-      const not = g.startsWith('!')
-      const body = not ? g.slice(1) : g
-      return { not, re: globToRegExp(body.includes('/') ? body : `**/${body}`) }
+      const { not, body } = globParts(g)
+      return { not, re: globToRegExp(g.includes('/') ? body : `**/${body}`) }
     })
     const positives = filters.filter(f => !f.not)
-    const wanted = file => (positives.length === 0 || positives.some(f => f.re.test(file))) && !filters.some(f => f.not && f.re.test(file))
+    // a file by its name from the path of the search, and from the project folder: a glob may start at either
+    const wanted = names => {
+      const matches = f => names.some(name => f.re.test(toSlash(name)))
+      return (positives.length === 0 || positives.some(matches)) && !filters.some(f => f.not && matches(f))
+    }
     for (const target of targets) {
       const full = path.resolve(env.projectDir, target)
       const info = await fs.stat(full).catch(() => null)
       if (!info) continue
       if (info.isFile()) yield target
       else {
+        const start = path.relative(realPath(env.projectDir), realPath(full))
         for await (const file of walk(full, scope, env.projectDir)) {
-          const shown = shownFile(file, target)
-          if (wanted(shown)) yield shown
+          const name = path.relative(full, file)
+          if (wanted([name, path.join(start, name)])) yield shownFile(file, target)
         }
       }
     }

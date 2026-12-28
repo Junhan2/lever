@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { render } from '../src/format.mjs'
@@ -77,6 +77,32 @@ for (const kind of ['ripgrep', 'node']) {
       assert.deepEqual(await search.grep('TODO', { path: 'src/deep', glob: '*.js' }).then(h => h.map(m => m.file)), ['src/deep/b.js'])
       assert.deepEqual(await search.grep('nothing-here-at-all'), [])
       assert.ok(env.current.steps.every(step => step.ok))
+    })
+
+    test('a grep glob with a folder in it starts at the path of the search, or at the project folder', async () => {
+      const { search, env } = make()
+      const other = project({ 'app/login.ts': 'needle\n', 'app/deep/x.ts': 'needle\n', 'app/x.js': 'needle\n', 'lib/app/y.ts': 'needle\n', 'odd [1]{a}/app/z.ts': 'needle\n' })
+      const from = path.relative(realpathSync(env.projectDir), realpathSync(other)).split(path.sep).join('/')
+      for (const root of [other, `${other}/`, realpathSync(other), from]) {
+        const at = root.replace(/\/$/, '')
+        const found = async glob => (await search.grep('needle', { path: root, glob, files: true })).map(file => file.replace(`${at}/`, ''))
+        assert.deepEqual(await found('app/**/*.ts'), ['app/deep/x.ts', 'app/login.ts'], root)
+        assert.deepEqual(await found('./app/*.ts'), ['app/login.ts'], root)
+        assert.deepEqual(await found('/app/*.ts'), ['app/login.ts'], root)
+        assert.deepEqual(await found(['**/*.ts', '!app/**']), ['lib/app/y.ts', 'odd [1]{a}/app/z.ts'], root)
+      }
+      const odd = `${other}/odd [1]{a}`
+      assert.deepEqual(await search.grep('needle', { path: odd, glob: 'app/*.ts', files: true }), [`${odd}/app/z.ts`])
+      assert.deepEqual(await search.grep('needle', { path: [`${other}/app`, `${other}/lib`], glob: 'app/*.ts', files: true }), [`${other}/lib/app/y.ts`])
+      assert.deepEqual((await search.grep('needle', { path: other, glob: 'app/*.ts' })).map(m => m.file), [`${other}/app/login.ts`])
+      assert.deepEqual(await search.grep('needle', { path: other, glob: 'app/*.ts', count: true }), { [`${other}/app/login.ts`]: 1 })
+      assert.deepEqual(await search.grep(/(?<=nee)dle/, { path: other, glob: 'app/*.ts', files: true }), [`${other}/app/login.ts`])
+      // inside the project both ways to write it work
+      for (const root of ['src', `${env.projectDir}/src`, `${realpathSync(env.projectDir)}/src`]) {
+        for (const glob of ['deep/*.js', 'src/deep/*.js']) {
+          assert.deepEqual((await search.grep('TODO', { path: root, glob, files: true })).map(file => file.slice(-13)), ['src/deep/b.js'], `${glob} in ${root}`)
+        }
+      }
     })
 
     test('grep stops at max and says so; a bad pattern throws', async () => {
