@@ -233,7 +233,7 @@ Paths are relative to the project folder, and commands run there. Every helper i
 | `mcp.<server>.<tool>(args)` | Calls another MCP server from the code: the stdio servers in Claude Code's settings, in `.mcp.json` and in lever's config. `mcp.servers()` and `mcp.tools(name)` list them. |
 | `help(topic)` | More detail on `shell`, `files`, `search`, `mcp`, `jobs`, `waits` or `output`. |
 
-Node's own modules also work (`import`, `require`), but they skip lever's checks. See [Safety](#safety).
+Node's own modules also work (`import`, `require`), but they skip lever's checks. See [Safety](#safety). `process.kill(pid, 0)` tells whether a process runs. Signals and `process.exit()` are refused: use `` $`kill …` `` and `return`.
 
 ### The reply
 
