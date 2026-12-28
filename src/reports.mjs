@@ -20,14 +20,16 @@ const BARE_PATH = new RegExp(`(?<![\\w.~-])${PLACE}[^\\s'"\`(),;]*`, 'g')
 
 /** What an agent said, as it may be sent: one line, without the user's paths, addresses and anything like a key. */
 export function clean(text, projectDir) {
-  let line = String(text)
+  // cut first: on a very long text the patterns below take seconds
+  let line = String(text).slice(0, 4 * LONGEST).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
   // the project can be in any place; below /home it goes the way of the other paths
   for (const dir of [realPath(projectDir), projectDir]) if (dir.length > 1) line = line.replaceAll(dir, '/home/project')
   line = line
+    .replace(/([a-z][\w+.-]*:\/\/)[^\s'"`]*@/gi, '$1<removed>@') // the name and password in postgres://name:password@localhost
     .replace(QUOTED_PATH, '<path>')
     .replace(BARE_PATH, '<path>')
     .replace(/[^\s/@:'"`]+(?::[^\s/@]+)?@[\w-]+(?:\.[\w-]+)+/g, '<address>')
-    .replace(/\b(\w*(?:password|passwd|secret|token|api_?key)\w*["']?\s*[=:]\s*["']?)[^\s"',;]+/gi, '$1<removed>')
+    .replace(/\b([\w-]*(?:password|passwd|pwd|secret|token|api_?key|[_-]key)\w*["']?\s*[=:]\s*["']?)[^\s"',;]+/gi, '$1<removed>')
     .replace(/(?<![\w+-])(?=[\w+-]*\d)(?=[\w+-]*[a-z])[\w+-]{20,}/gi, '<removed>')
   return short(line, LONGEST)
 }
@@ -107,7 +109,7 @@ export function createReports({ reports: dir, projectDir }, command) {
     /** Keeps what an agent says about lever. Returns the note for its reply, or null when it says nothing. */
     hear(said, code, client) {
       if (typeof said !== 'string' || said.trim().length < SHORTEST) return null
-      const seen = { at: new Date().toISOString(), problem: clean(said, projectDir), where: `lever ${VERSION}${client ? ` in ${client}` : ''}, Node ${process.version}, ${process.platform} ${process.arch}` }
+      const seen = { at: new Date().toISOString(), problem: clean(said, projectDir), where: `lever ${VERSION}${client ? ` in ${clean(client, projectDir)}` : ''}, Node ${process.version}, ${process.platform} ${process.arch}` }
       try {
         const old = known(listReports(dir), seen.problem)
         const report = old ? { ...old, again: [...old.again, seen] } : { ...seen, folder: projectDir, runs: [...recent, ...(code.trim() ? [{ code }] : [])], again: [], tells: 0, done: null }

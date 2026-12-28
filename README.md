@@ -309,7 +309,7 @@ The agent that has to work around a bug or a gap in lever is the first to know a
 
 1. lever keeps the sentence on your computer, together with the last runs and their replies, in `~/.local/state/lever/reports`. Nothing is sent.
 2. The reply carries a note for you, and the agent passes it on in its answer. An agent that works for another agent may not reach you, so up to two later sessions bring the note again until you have looked.
-3. `lever report` shows what was noted. `lever report 3 send` opens GitHub's form for a new issue with number 3 filled in: you read it, change what you like, and press the button. `lever report 3 drop` ends the notes about it.
+3. `lever report` shows what was noted. `lever report 3 send` opens GitHub's form for a new issue with number 3 filled in: you read it, change what you like, and post it with the button there. `lever report 3 drop` ends the notes about it.
 
 Only the sentence and the versions of lever, the client, Node and the system go into the form. Paths in your own folders, addresses and anything that looks like a key are taken out of the sentence first. The code and the replies stay on your computer. `lever report 3` prints them, for you or for an agent that is to fix the problem ([CONTRIBUTING.md](CONTRIBUTING.md)).
 

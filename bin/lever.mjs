@@ -162,12 +162,15 @@ function waits() {
   return 0
 }
 
+/** Prints what agents and commands wrote. Control characters show as \x1b, so they cannot act on the terminal. */
+const print = text => console.log(text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, char => `\\x${char.charCodeAt(0).toString(16).padStart(2, '0')}`))
+
 /** Shows the problems with lever that agents noted on this computer. For one of them: what would be sent and what was
  * run around it, GitHub's form for a new issue (`send`), or the end of its notes (`drop`). */
 function report() {
   const { reports: dir } = loadConfig()
   if (!dir) {
-    console.log('Problems with lever are not noted on this computer (reports is off).')
+    print('Problems with lever are not noted on this computer (reports is off).')
     return 0
   }
   const command = `${ownCommand()} report`
@@ -177,17 +180,17 @@ function report() {
     const open = list.filter(one => !one.done)
     const done = list.filter(one => one.done).map(one => `${one.id} (${one.done})`)
     if (open.length) {
-      console.log(`Agents noted ${problems(open.length)} with lever. The notes are only on this computer.\n`)
+      print(`Agents noted ${problems(open.length)} with lever. The notes are only on this computer.\n`)
       for (const one of open) {
         const last = one.again.at(-1) ?? one
-        console.log(`${one.id}. ${one.problem}\n   seen ${one.again.length ? `${one.again.length + 1} times, last` : 'once,'} on ${new Date(last.at).toLocaleDateString()} with ${last.where}\n`)
+        print(`${one.id}. ${one.problem}\n   seen ${one.again.length ? `${one.again.length + 1} times, last` : 'once,'} on ${new Date(last.at).toLocaleDateString()} with ${last.where}\n`)
       }
-      console.log(`To see one with what was run around it:  ${command} ${open[0].id}`)
-      console.log(`To send it to the makers of lever:       ${command} ${open[0].id} send`)
-      console.log(`To hear no more of it:                   ${command} ${open[0].id} drop`)
+      print(`To see one with what was run around it:  ${command} ${open[0].id}`)
+      print(`To send it to the makers of lever:       ${command} ${open[0].id} send`)
+      print(`To hear no more of it:                   ${command} ${open[0].id} drop`)
       for (const one of open) saveReport(dir, { ...one, tells: TELLS }) // the user has seen it
-    } else console.log('No problem with lever is waiting on this computer.')
-    if (done.length) console.log(`\nDone: ${done.join(', ')}`)
+    } else print('No problem with lever is waiting on this computer.')
+    if (done.length) print(`\nDone: ${done.join(', ')}`)
     return 0
   }
   const one = list.find(({ id }) => String(id) === number)
@@ -197,22 +200,22 @@ function report() {
   }
   const { title, body, link } = issueFor(one)
   if (action === undefined) {
-    console.log(`What would be sent (you can change it in the form):\n\nTitle: ${title}\n\n${body}\n`)
-    console.log(`What stays on this computer: the runs up to the report, in ${one.folder}`)
-    for (const [i, { code, reply }] of one.runs.entries()) console.log(`\n--- run ${i + 1} of ${one.runs.length}\n${code}${reply === undefined ? '' : `\n--- its reply\n${reply}`}`)
-    console.log(`\nTo send it: ${command} ${number} send`)
+    print(`What would be sent (you can change it in the form):\n\nTitle: ${title}\n\n${body}\n`)
+    print(`What stays on this computer: the runs up to the report, in ${one.folder}`)
+    for (const [i, { code, reply }] of one.runs.entries()) print(`\n--- run ${i + 1} of ${one.runs.length}\n${code}${reply === undefined ? '' : `\n--- its reply\n${reply}`}`)
+    print(`\nTo send it: ${command} ${number} send`)
     return 0
   }
   const today = new Date().toLocaleDateString()
   if (action === 'drop') {
     saveReport(dir, { ...one, done: `dropped on ${today}` })
-    console.log(`Problem ${number} is dropped. Agents do not bring it up again.`)
+    print(`Problem ${number} is dropped. Agents do not bring it up again.`)
     return 0
   }
   const opener = onPath(process.platform === 'darwin' ? 'open' : 'xdg-open')
   if (opener) spawn(opener, [link], { detached: true, stdio: 'ignore' }).unref()
   saveReport(dir, { ...one, done: `form opened on ${today}` })
-  console.log(`GitHub's form for a new issue opens in your browser, filled in. Nothing is sent until you press the button there.\nIf no browser opens, use this link:\n\n${link}`)
+  print(`GitHub's form for a new issue opens in your browser, filled in. It is posted only when you press the button there.\nIf no browser opens, use this link:\n\n${link}`)
   return 0
 }
 

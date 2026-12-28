@@ -19,7 +19,8 @@ test('what may be sent holds no paths of the user, addresses or keys', () => {
     ['commands ran in /data/acme/src and file:///Users/ana/x.html', 'commands ran in <path> and file://<path>'],
     ['the /usr/bin/perl stand-in and /tmp/a.log and src/home/x.ts stay', 'the /usr/bin/perl stand-in and /tmp/a.log and src/home/x.ts stay'],
     ['password=hunter2 "token": "abc" sk-ant-api03-AbCd_1234567890 ana@example.co.kr', 'password=<removed> "token": "<removed>" <removed> <address>'],
-    ['two\n  lines', 'two lines'],
+    ['postgres://admin:hunter2@localhost:5432/db and redis://:pw@10.0.0.7 and AWS_ACCESS_KEY=x', 'postgres://<removed>@localhost:5432/db and redis://<address> and AWS_ACCESS_KEY=<removed>'],
+    ['two\n  lines \x1b]0;x\x07', 'two lines ]0;x'],
   ]) assert.equal(clean(said, '/data/acme'), sent)
   assert.equal(clean('and/or /x/y', '/'), 'and/or /x/y') // a client may start lever in the root folder
 })
@@ -78,12 +79,12 @@ test('lever report shows the problems, opens the form for one and drops another'
   const lever = (...args) => spawnSync(process.execPath, [BIN, 'report', ...args], { encoding: 'utf8', env })
   assert.match(lever().stdout, /^No problem with lever is waiting/)
   const one = session(kept)
-  one.ran('process.kill(1)', 'TypeError')
+  one.ran('process.kill(1)', 'TypeError \x1b[31m')
   one.hear(KILL, '1')
   one.hear(GLOB, '1')
   assert.match(lever().stdout, /noted 2 problems[^]*\n1\. process\.kill[^]*\n2\. grep[^]* report 1 send\n/)
   assert.equal(session(kept).waiting(), null) // the user has looked
-  assert.match(lever('1').stdout, /^What would be sent[^]*process\.kill is not a function[^]*What stays on this computer[^]*process\.kill\(1\)\n--- its reply\nTypeError/)
+  assert.match(lever('1').stdout, /^What would be sent[^]*process\.kill is not a function[^]*What stays on this computer[^]*process\.kill\(1\)\n--- its reply\nTypeError \\x1b\[31m\n/)
   const link = /https:\S+/.exec(lever('1', 'send').stdout)[0]
   for (let i = 0; i < 100 && !existsSync(env.OPENED); i++) spawnSync('sleep', ['0.05'])
   assert.equal(readFileSync(env.OPENED, 'utf8'), link)
